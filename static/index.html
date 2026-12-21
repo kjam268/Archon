@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>K&amp;K TCG — Financial Dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Mobile backdrop -->
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
+    <!-- Sidebar Navigation -->
+    <aside id="sidebar" class="sidebar" aria-label="Main navigation">
+      <div class="sidebar-brand">
+        <div class="brand-mark" aria-hidden="true">K&amp;K</div>
+        <div class="brand-text">
+          <span class="brand-name">K&amp;K TCG</span>
+          <span class="brand-sub">Financial Dashboard</span>
+        </div>
+        <button id="sidebar-close" class="icon-btn mobile-only" type="button" aria-label="Close navigation">
+          ✕
+        </button>
+      </div>
+
+      <nav class="sidebar-nav">
+        <div class="nav-group">
+          <div class="nav-group-label">Overview</div>
+          <a href="#dashboard" class="nav-link" data-route="dashboard">
+            <span class="nav-icon" aria-hidden="true">◈</span>
+            <span class="nav-label">Dashboard</span>
+          </a>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label">Workbook Sheets</div>
+          <div id="expected-nav-list">
+            <a href="#sheet/bilan" class="nav-link" data-route="sheet/bilan" data-sheet-key="bilan">
+              <span class="nav-icon" aria-hidden="true">▤</span>
+              <span class="nav-label">Bilan</span>
+              <span class="sheet-dot" data-dot="bilan"></span>
+            </a>
+            <a href="#sheet/mensuel" class="nav-link" data-route="sheet/mensuel" data-sheet-key="mensuel">
+              <span class="nav-icon" aria-hidden="true">▦</span>
+              <span class="nav-label">Mensuel</span>
+              <span class="sheet-dot" data-dot="mensuel"></span>
+            </a>
+            <a href="#sheet/achats" class="nav-link" data-route="sheet/achats" data-sheet-key="achats">
+              <span class="nav-icon" aria-hidden="true">↘</span>
+              <span class="nav-label">Achats</span>
+              <span class="sheet-dot" data-dot="achats"></span>
+            </a>
+            <a href="#sheet/ventes" class="nav-link" data-route="sheet/ventes" data-sheet-key="ventes">
+              <span class="nav-icon" aria-hidden="true">↗</span>
+              <span class="nav-label">Ventes</span>
+              <span class="sheet-dot" data-dot="ventes"></span>
+            </a>
+            <a href="#sheet/frais" class="nav-link" data-route="sheet/frais" data-sheet-key="frais">
+              <span class="nav-icon" aria-hidden="true">◎</span>
+              <span class="nav-label">Frais</span>
+              <span class="sheet-dot" data-dot="frais"></span>
+            </a>
+            <a href="#sheet/reglages" class="nav-link" data-route="sheet/reglages" data-sheet-key="reglages">
+              <span class="nav-icon" aria-hidden="true">⚙</span>
+              <span class="nav-label">Réglages</span>
+              <span class="sheet-dot" data-dot="reglages"></span>
+            </a>
+            <a href="#sheet/historique_2026" class="nav-link" data-route="sheet/historique_2026" data-sheet-key="historique_2026">
+              <span class="nav-icon" aria-hidden="true">◷</span>
+              <span class="nav-label">Historique 2026</span>
+              <span class="sheet-dot" data-dot="historique_2026"></span>
+            </a>
+            <a href="#sheet/rendement" class="nav-link" data-route="sheet/rendement" data-sheet-key="rendement">
+              <span class="nav-icon" aria-hidden="true">▲</span>
+              <span class="nav-label">Rendement</span>
+              <span class="sheet-dot" data-dot="rendement"></span>
+            </a>
+          </div>
+        </div>
+
+        <div id="extra-sheets-group" class="nav-group" hidden>
+          <div class="nav-group-label">Additional Sheets</div>
+          <div id="extra-nav-list"></div>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-label">Workspace</div>
+          <a href="#explorer" class="nav-link" data-route="explorer">
+            <span class="nav-icon" aria-hidden="true">⊞</span>
+            <span class="nav-label">Workbook Explorer</span>
+          </a>
+          <a href="#settings" class="nav-link" data-route="settings">
+            <span class="nav-icon" aria-hidden="true">⚡</span>
+            <span class="nav-label">Settings</span>
+          </a>
+        </div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="readonly-pill" title="Strictly read-only mode: this app never modifies Google Sheets">
+          <span class="lock-icon" aria-hidden="true">🔒</span>
+          <span>Strictly Read-Only</span>
+        </div>
+        <button id="theme-toggle" class="btn-subtle" type="button" aria-label="Toggle color theme">
+          Toggle Theme
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="sidebar-open" class="icon-btn mobile-only" type="button" aria-label="Open navigation">
+            ☰
+          </button>
+          <div>
+            <h1 id="page-title" class="page-title">Dashboard</h1>
+            <p id="spreadsheet-subtitle" class="page-subtitle">Google Sheets Source of Truth</p>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <div id="connection-badge" class="status-badge status-disconnected" role="status">
+            <span class="status-dot"></span>
+            <span id="connection-badge-text">Checking...</span>
+          </div>
+
+          <div class="sync-meta" aria-live="polite">
+            <span id="last-sync-text" class="sync-timestamp">Not synced yet</span>
+            <span id="auto-sync-text" class="sync-interval">Auto: 60s</span>
+          </div>
+
+          <button id="refresh-btn" class="btn btn-primary" type="button">
+            <span id="refresh-spinner" class="spinner" hidden aria-hidden="true"></span>
+            <span id="refresh-label">Refresh</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Global notification / warning banner -->
+      <div id="global-banner" class="banner" hidden role="alert"></div>
+
+      <!-- Dynamic view container -->
+      <main id="view-root" class="view-root" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <!-- Visually hidden live region for accessible table sort announcements -->
+  <div id="sr-status" class="visually-hidden" role="status" aria-live="polite"></div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>
