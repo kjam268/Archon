@@ -17,7 +17,29 @@ pub const GOOGLE_OAUTH_SCOPES: &str = "https://www.googleapis.com/auth/spreadshe
 
 const KEYCHAIN_SERVICE: &str = "kk-tcg-dashboard";
 const KEYCHAIN_ACCOUNT: &str = "google_oauth_tokens";
+const KEYCHAIN_CLIENT_ACCOUNT: &str = "google_oauth_client";
 const PENDING_STATE_TTL_MINUTES: i64 = 10;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredOAuthClient {
+    pub client_id: String,
+    pub client_secret: String,
+}
+
+pub fn load_oauth_client_from_keychain() -> Option<StoredOAuthClient> {
+    let entry = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_CLIENT_ACCOUNT).ok()?;
+    let json = entry.get_password().ok()?;
+    serde_json::from_str::<StoredOAuthClient>(&json).ok()
+}
+
+pub fn save_oauth_client_to_keychain(client: &StoredOAuthClient) -> Result<(), AppError> {
+    let entry = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_CLIENT_ACCOUNT)
+        .map_err(|e| AppError::KeychainError(e.to_string()))?;
+    let json = serde_json::to_string(client).map_err(|e| AppError::KeychainError(e.to_string()))?;
+    entry
+        .set_password(&json)
+        .map_err(|e| AppError::KeychainError(e.to_string()))
+}
 
 #[derive(Debug, Clone)]
 pub struct GoogleOAuthConfig {
@@ -32,9 +54,22 @@ pub struct GoogleOAuthConfig {
 
 impl GoogleOAuthConfig {
     pub fn from_env() -> Self {
+        let mut client_id = std::env::var("GOOGLE_CLIENT_ID").unwrap_or_default();
+        let mut client_secret = std::env::var("GOOGLE_CLIENT_SECRET").unwrap_or_default();
+
+        // Fallback to OS Keychain credentials (used by installed desktop app without .env)
+        if client_id.trim().is_empty() || client_secret.trim().is_empty() {
+            if let Some(saved) = load_oauth_client_from_keychain() {
+                if !saved.client_id.trim().is_empty() && !saved.client_secret.trim().is_empty() {
+                    client_id = saved.client_id;
+                    client_secret = saved.client_secret;
+                }
+            }
+        }
+
         Self {
-            client_id: std::env::var("GOOGLE_CLIENT_ID").unwrap_or_default(),
-            client_secret: std::env::var("GOOGLE_CLIENT_SECRET").unwrap_or_default(),
+            client_id,
+            client_secret,
             redirect_uri: std::env::var("GOOGLE_REDIRECT_URI")
                 .unwrap_or_else(|_| "http://127.0.0.1:3000/api/auth/google/callback".to_string()),
             auth_endpoint: "https://accounts.google.com/o/oauth2/v2/auth".to_string(),
@@ -178,7 +213,7 @@ struct GoogleUserInfo {
 }
 
 pub struct GoogleAuthService {
-    config: GoogleOAuthConfig,
+    config: Mutex<GoogleOAuthConfig>,
     http: Client,
     token_store: Arc<dyn TokenStore>,
     pending_states: Mutex<HashMap<String, PendingAuthState>>,
@@ -193,7 +228,7 @@ impl GoogleAuthService {
             .expect("Failed to build HTTP client");
 
         Self {
-            config,
+            config: Mutex::new(config),
             http,
             token_store,
             pending_states: Mutex::new(HashMap::new()),
@@ -202,14 +237,43 @@ impl GoogleAuthService {
     }
 
     pub fn is_oauth_configured(&self) -> bool {
-        self.config.is_configured()
+        self.config.lock().unwrap().is_configured()
+    }
+
+    /// Updates Google OAuth Client ID & Secret at runtime and persists them in the OS Keychain
+    /// so desktop users never need to create or edit a `.env` file.
+    pub fn save_oauth_client_credentials(
+        &self,
+        client_id: &str,
+        client_secret: &str,
+    ) -> Result<(), AppError> {
+        let id = client_id.trim();
+        let secret = client_secret.trim();
+        if id.is_empty() || secret.is_empty() {
+            return Err(AppError::InvalidInput(
+                "Both Google Client ID and Client Secret are required.".to_string(),
+            ));
+        }
+
+        save_oauth_client_to_keychain(&StoredOAuthClient {
+            client_id: id.to_string(),
+            client_secret: secret.to_string(),
+        })?;
+
+        let mut cfg = self.config.lock().unwrap();
+        cfg.client_id = id.to_string();
+        cfg.client_secret = secret.to_string();
+        info!("Saved Google OAuth client credentials to OS Keychain");
+        Ok(())
     }
 
     /// Generates a Google OAuth 2.0 authorization URL with PKCE (S256) and a random state token.
     pub fn create_authorization_url(&self) -> Result<(String, String), AppError> {
-        if !self.config.is_configured() {
+        let cfg = self.config.lock().unwrap().clone();
+        if !cfg.is_configured() {
             return Err(AppError::OAuthNotConfigured(
-                "Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in your .env file.".to_string(),
+                "Enter your Google Client ID and Client Secret in Settings (or in .env)."
+                    .to_string(),
             ));
         }
 
@@ -230,13 +294,13 @@ impl GoogleAuthService {
             );
         }
 
-        let mut url = Url::parse(&self.config.auth_endpoint).map_err(|e| {
+        let mut url = Url::parse(&cfg.auth_endpoint).map_err(|e| {
             AppError::OAuthNotConfigured(format!("Invalid Google auth endpoint: {e}"))
         })?;
 
         url.query_pairs_mut()
-            .append_pair("client_id", &self.config.client_id)
-            .append_pair("redirect_uri", &self.config.redirect_uri)
+            .append_pair("client_id", &cfg.client_id)
+            .append_pair("redirect_uri", &cfg.redirect_uri)
             .append_pair("response_type", "code")
             .append_pair("scope", GOOGLE_OAUTH_SCOPES)
             .append_pair("access_type", "offline")
@@ -263,19 +327,20 @@ impl GoogleAuthService {
     /// for tokens, retrieves user email, and stores credentials securely in the OS Keychain.
     pub async fn exchange_code(&self, code: &str, state: &str) -> Result<Option<String>, AppError> {
         let code_verifier = self.consume_state(state)?;
+        let cfg = self.config.lock().unwrap().clone();
 
         let params = [
-            ("client_id", self.config.client_id.as_str()),
-            ("client_secret", self.config.client_secret.as_str()),
+            ("client_id", cfg.client_id.as_str()),
+            ("client_secret", cfg.client_secret.as_str()),
             ("code", code),
             ("code_verifier", code_verifier.as_str()),
             ("grant_type", "authorization_code"),
-            ("redirect_uri", self.config.redirect_uri.as_str()),
+            ("redirect_uri", cfg.redirect_uri.as_str()),
         ];
 
         let resp = self
             .http
-            .post(&self.config.token_endpoint)
+            .post(&cfg.token_endpoint)
             .form(&params)
             .send()
             .await
@@ -328,9 +393,10 @@ impl GoogleAuthService {
     }
 
     async fn fetch_user_email(&self, access_token: &str) -> Result<Option<String>, AppError> {
+        let userinfo_endpoint = self.config.lock().unwrap().userinfo_endpoint.clone();
         let resp = self
             .http
-            .get(&self.config.userinfo_endpoint)
+            .get(&userinfo_endpoint)
             .bearer_auth(access_token)
             .send()
             .await
@@ -369,16 +435,17 @@ impl GoogleAuthService {
             ));
         };
 
+        let cfg = self.config.lock().unwrap().clone();
         let params = [
-            ("client_id", self.config.client_id.as_str()),
-            ("client_secret", self.config.client_secret.as_str()),
+            ("client_id", cfg.client_id.as_str()),
+            ("client_secret", cfg.client_secret.as_str()),
             ("refresh_token", refresh_token.as_str()),
             ("grant_type", "refresh_token"),
         ];
 
         let resp = self
             .http
-            .post(&self.config.token_endpoint)
+            .post(&cfg.token_endpoint)
             .form(&params)
             .send()
             .await
@@ -442,10 +509,11 @@ impl GoogleAuthService {
         self.token_store.clear()?;
 
         if let Some(tokens) = existing {
+            let revoke_endpoint = self.config.lock().unwrap().revoke_endpoint.clone();
             let token_to_revoke = tokens.refresh_token.unwrap_or(tokens.access_token);
             let _ = self
                 .http
-                .post(&self.config.revoke_endpoint)
+                .post(&revoke_endpoint)
                 .form(&[("token", token_to_revoke.as_str())])
                 .send()
                 .await;

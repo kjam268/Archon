@@ -25,7 +25,64 @@ pub const SUPPORTED_GAMES: &[(i64, &str)] = &[
     (71, "Lorcana"),
     (80, "DBZ Fusion World"),
     (89, "Riftbound"),
+    (3, "Pokemon"),
+    (79, "Star Wars Unlimited"),
 ];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedCardLink {
+    pub url: String,
+    pub platform_label: String,
+    pub category_id: Option<i64>,
+    pub tcgplayer_product_id: Option<i64>,
+    pub product_query: String,
+    pub set_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RendementLinkRow {
+    pub row_index: usize,
+    pub item_key: String,
+    pub item_name: String,
+    pub source_url: String,
+    pub platform_label: String,
+    pub quantity: f64,
+    pub unit_cost_eur: Option<f64>,
+    pub unit_cost_formatted: String,
+    pub total_cost_eur: Option<f64>,
+    pub total_cost_formatted: String,
+    pub match_type: String, // "linked", "url_exact", "url_auto", "unmatched"
+    pub match_confidence: u8,
+    pub matched_product: Option<MarketProduct>,
+    pub unit_tcgcsv_eur: Option<f64>,
+    pub unit_tcgcsv_formatted: String,
+    pub unit_market_eur: Option<f64>,
+    pub unit_market_formatted: String,
+    pub total_tcgcsv_eur: Option<f64>,
+    pub total_tcgcsv_formatted: String,
+    pub total_market_eur: Option<f64>,
+    pub total_market_formatted: String,
+    pub unrealized_pnl_eur: Option<f64>,
+    pub unrealized_pnl_formatted: String,
+    pub price_trend: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RendementMarketResponse {
+    pub source_sheet: String,
+    pub usd_to_eur: f64,
+    pub cardmarket_discount_pct: f64,
+    pub catalog_products: i64,
+    pub total_links: usize,
+    pub matched_links: usize,
+    pub total_market_value_eur: f64,
+    pub total_market_value_formatted: String,
+    pub matched_cost_basis_eur: f64,
+    pub matched_cost_basis_formatted: String,
+    pub unrealized_pnl_eur: f64,
+    pub unrealized_pnl_formatted: String,
+    pub rows: Vec<RendementLinkRow>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MarketGameStatus {
@@ -116,6 +173,20 @@ pub struct StockValuationResponse {
 #[derive(Debug, Deserialize)]
 pub struct MarketSyncRequest {
     pub category_ids: Option<Vec<i64>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedPriceLink {
+    pub item_key: String,
+    pub item_label: String,
+    pub product_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PriceLinksBundle {
+    pub version: u32,
+    pub exported_at: DateTime<Utc>,
+    pub links: Vec<ExportedPriceLink>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -646,6 +717,62 @@ impl MarketPriceService {
         Ok(())
     }
 
+    /// Exports all locally saved item-to-product links so a partner can import them on their machine.
+    pub async fn export_price_links(&self) -> Result<PriceLinksBundle, AppError> {
+        let rows = sqlx::query(
+            "SELECT item_key, item_label, product_id FROM stock_price_links ORDER BY item_label ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let links = rows
+            .into_iter()
+            .map(|r| ExportedPriceLink {
+                item_key: r.get("item_key"),
+                item_label: r.get("item_label"),
+                product_id: r.get("product_id"),
+            })
+            .collect();
+
+        Ok(PriceLinksBundle {
+            version: 1,
+            exported_at: Utc::now(),
+            links,
+        })
+    }
+
+    /// Imports a bundle of item-to-product links exported by a partner (merges/upserts cleanly).
+    pub async fn import_price_links(&self, bundle: &PriceLinksBundle) -> Result<usize, AppError> {
+        let now = Utc::now().to_rfc3339();
+        let mut tx = self.pool.begin().await?;
+        let mut imported = 0usize;
+
+        for link in &bundle.links {
+            let key = normalize_name(&link.item_key);
+            if key.is_empty() {
+                continue;
+            }
+            sqlx::query(
+                "INSERT INTO stock_price_links (item_key, item_label, product_id, updated_at)
+                 VALUES (?, ?, ?, ?)
+                 ON CONFLICT(item_key) DO UPDATE SET
+                    item_label = excluded.item_label,
+                    product_id = excluded.product_id,
+                    updated_at = excluded.updated_at",
+            )
+            .bind(&key)
+            .bind(link.item_label.trim())
+            .bind(link.product_id)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+            imported += 1;
+        }
+
+        tx.commit().await?;
+        Ok(imported)
+    }
+
     /// Evaluates the `Historique 2026` worksheet stock against cached EUR market prices.
     pub async fn evaluate_historique_stock(
         &self,
@@ -859,6 +986,395 @@ impl MarketPriceService {
 
         Ok(row.map(|r| row_to_market_product(&r, usd_to_eur)))
     }
+
+    /// Evaluates the `Rendement` worksheet using the Cardmarket / TCGplayer links in Column 1
+    /// to collect card visuals and live EUR market prices (-20% Cardmarket adjustment).
+    pub async fn evaluate_rendement_links(
+        &self,
+        snapshot: &WorkbookSnapshot,
+        mapping: &HashMap<String, String>,
+    ) -> Result<RendementMarketResponse, AppError> {
+        let ws = resolve_worksheet(snapshot, mapping, "rendement")
+            .ok_or_else(|| AppError::WorksheetNotFound("Rendement".to_string()))?;
+
+        let (usd_to_eur, _, _) = self.load_fx_rate().await?;
+        let catalog_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM market_catalog")
+            .fetch_one(&self.pool)
+            .await?;
+
+        let link_rows = sqlx::query("SELECT item_key, product_id FROM stock_price_links")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut manual_links: HashMap<String, i64> = HashMap::new();
+        for r in link_rows {
+            manual_links.insert(r.get("item_key"), r.get("product_id"));
+        }
+
+        let catalog_rows = sqlx::query(
+            "SELECT product_id, category_id, game_name, group_id, group_name, name, image_url, product_url, sub_type, market_price_usd, updated_at
+             FROM market_catalog WHERE market_price_usd IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut by_id: HashMap<i64, MarketProduct> = HashMap::new();
+        let mut indexed: Vec<(MarketProduct, HashSet<String>, HashSet<String>)> =
+            Vec::with_capacity(catalog_rows.len());
+        for r in catalog_rows {
+            let prod = row_to_market_product(&r, usd_to_eur);
+            let name_toks = token_set(&prod.name);
+            let group_toks = token_set(&prod.group_name);
+            by_id.insert(prod.product_id, prod.clone());
+            indexed.push((prod, name_toks, group_toks));
+        }
+
+        // Detect columns in Rendement dynamically
+        let find_col = |keywords: &[&str]| -> Option<usize> {
+            ws.columns.iter().find_map(|c| {
+                let norm = normalize_name(&c.name);
+                if keywords.iter().any(|k| norm.contains(k)) {
+                    Some(c.index)
+                } else {
+                    None
+                }
+            })
+        };
+        let qty_col = find_col(&["quantite", "qte", "qty"]);
+        let unit_cost_col = find_col(&["prix unitaire", "cout unitaire"]);
+        let total_cost_col = find_col(&["prix total", "cout total"]);
+
+        let mut results = Vec::new();
+        let mut matched_links = 0usize;
+        let mut total_market_value_eur = 0.0f64;
+        let mut matched_cost_basis_eur = 0.0f64;
+
+        for (idx, row) in ws.rows.iter().enumerate() {
+            let raw_url = row.first().map(|c| c.formatted.trim()).unwrap_or_default();
+
+            let Some(parsed_link) = parse_card_link(raw_url) else {
+                continue;
+            };
+
+            let label_cell = row
+                .get(1)
+                .map(|c| c.formatted.trim())
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| parsed_link.product_query.clone());
+
+            let item_key =
+                normalize_name(&format!("rendement::{}::{}", parsed_link.url, label_cell));
+
+            let qty = qty_col
+                .and_then(|c| row.get(c))
+                .and_then(|cell| cell.as_f64())
+                .filter(|v| *v > 0.0)
+                .unwrap_or(1.0);
+
+            let unit_cost_eur = unit_cost_col
+                .and_then(|c| row.get(c))
+                .and_then(|cell| cell.as_f64());
+            let total_cost_eur = total_cost_col
+                .and_then(|c| row.get(c))
+                .and_then(|cell| cell.as_f64())
+                .or_else(|| unit_cost_eur.map(|u| u * qty));
+
+            // Resolve match priority:
+            // 1. User manual link
+            // 2. Exact TCGplayer product ID from URL
+            // 3. Slug + Set + Game match from Cardmarket URL
+            let (match_type, match_confidence, matched_product) =
+                if let Some(pid) = manual_links.get(&item_key) {
+                    if let Some(prod) = by_id.get(pid) {
+                        ("linked".to_string(), 100u8, Some(prod.clone()))
+                    } else if let Some(prod) = self.fetch_product_by_id(*pid, usd_to_eur).await? {
+                        ("linked".to_string(), 100u8, Some(prod))
+                    } else {
+                        ("unmatched".to_string(), 0u8, None)
+                    }
+                } else if let Some(pid) = parsed_link.tcgplayer_product_id {
+                    if let Some(prod) = by_id.get(&pid) {
+                        ("url_exact".to_string(), 100u8, Some(prod.clone()))
+                    } else if let Some(prod) = self.fetch_product_by_id(pid, usd_to_eur).await? {
+                        ("url_exact".to_string(), 100u8, Some(prod))
+                    } else {
+                        ("unmatched".to_string(), 0u8, None)
+                    }
+                } else if let Some((prod, conf)) = match_from_parsed_link(&parsed_link, &indexed) {
+                    ("url_auto".to_string(), conf, Some(prod))
+                } else {
+                    ("unmatched".to_string(), 0u8, None)
+                };
+
+            let unit_tcgcsv_eur = matched_product.as_ref().and_then(|p| p.tcgcsv_price_eur);
+            let total_tcgcsv_eur = unit_tcgcsv_eur.map(|u| u * qty);
+            let unit_market_eur = matched_product.as_ref().and_then(|p| p.market_price_eur);
+            let total_market_eur = unit_market_eur.map(|u| u * qty);
+            let unrealized_pnl_eur = match (total_market_eur, total_cost_eur) {
+                (Some(mkt), Some(cost)) => Some(mkt - cost),
+                _ => None,
+            };
+            let price_trend = match unrealized_pnl_eur {
+                Some(pnl) if pnl > 0.005 => "higher".to_string(),
+                Some(pnl) if pnl < -0.005 => "lower".to_string(),
+                _ => "neutral".to_string(),
+            };
+
+            if let Some(mkt) = total_market_eur {
+                matched_links += 1;
+                total_market_value_eur += mkt;
+                if let Some(cost) = total_cost_eur {
+                    matched_cost_basis_eur += cost;
+                }
+            }
+
+            results.push(RendementLinkRow {
+                row_index: idx,
+                item_key,
+                item_name: label_cell,
+                source_url: parsed_link.url,
+                platform_label: parsed_link.platform_label,
+                quantity: qty,
+                unit_cost_eur,
+                unit_cost_formatted: unit_cost_eur
+                    .map(format_currency_eur)
+                    .unwrap_or_else(|| "—".to_string()),
+                total_cost_eur,
+                total_cost_formatted: total_cost_eur
+                    .map(format_currency_eur)
+                    .unwrap_or_else(|| "—".to_string()),
+                match_type,
+                match_confidence,
+                matched_product,
+                unit_tcgcsv_eur,
+                unit_tcgcsv_formatted: unit_tcgcsv_eur
+                    .map(format_currency_eur)
+                    .unwrap_or_else(|| "—".to_string()),
+                unit_market_eur,
+                unit_market_formatted: unit_market_eur
+                    .map(format_currency_eur)
+                    .unwrap_or_else(|| "—".to_string()),
+                total_tcgcsv_eur,
+                total_tcgcsv_formatted: total_tcgcsv_eur
+                    .map(format_currency_eur)
+                    .unwrap_or_else(|| "—".to_string()),
+                total_market_eur,
+                total_market_formatted: total_market_eur
+                    .map(format_currency_eur)
+                    .unwrap_or_else(|| "—".to_string()),
+                unrealized_pnl_eur,
+                unrealized_pnl_formatted: unrealized_pnl_eur
+                    .map(format_currency_eur)
+                    .unwrap_or_else(|| "—".to_string()),
+                price_trend,
+            });
+        }
+
+        let unrealized_pnl_eur = total_market_value_eur - matched_cost_basis_eur;
+
+        Ok(RendementMarketResponse {
+            source_sheet: ws.meta.title.clone(),
+            usd_to_eur,
+            cardmarket_discount_pct: CARDMARKET_DISCOUNT_PCT,
+            catalog_products: catalog_count,
+            total_links: results.len(),
+            matched_links,
+            total_market_value_eur,
+            total_market_value_formatted: format_currency_eur(total_market_value_eur),
+            matched_cost_basis_eur,
+            matched_cost_basis_formatted: format_currency_eur(matched_cost_basis_eur),
+            unrealized_pnl_eur,
+            unrealized_pnl_formatted: format_currency_eur(unrealized_pnl_eur),
+            rows: results,
+        })
+    }
+}
+
+/// Parses a Cardmarket, TCGplayer, or generic card URL to extract platform label,
+/// game category ID, TCGplayer product ID, and English product/set query slugs.
+pub fn parse_card_link(raw_url: &str) -> Option<ParsedCardLink> {
+    let trimmed = raw_url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return None;
+    }
+
+    let parsed = url::Url::parse(trimmed).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let segments: Vec<&str> = parsed
+        .path_segments()
+        .map(|s| s.filter(|seg| !seg.is_empty()).collect())
+        .unwrap_or_default();
+
+    // 1. Cardmarket URL: /{lang}/{Game}/Products/{Type}/{SetOrSlug}/{CardSlug?}
+    if host.contains("cardmarket.com") {
+        let products_pos = segments
+            .iter()
+            .position(|s| s.eq_ignore_ascii_case("products"));
+        let game_seg = products_pos
+            .and_then(|pos| pos.checked_sub(1))
+            .and_then(|idx| segments.get(idx))
+            .copied()
+            .unwrap_or_default();
+
+        let type_seg = products_pos
+            .and_then(|pos| segments.get(pos + 1))
+            .copied()
+            .unwrap_or_default();
+
+        let (set_hint, raw_slug) = if let Some(pos) = products_pos {
+            let after: Vec<&str> = segments.iter().skip(pos + 2).copied().collect();
+            match after.as_slice() {
+                [set_s, card_s, ..] => (Some(clean_url_slug(set_s)), clean_url_slug(card_s)),
+                [only_s] => (None, clean_url_slug(only_s)),
+                [] => (None, String::new()),
+            }
+        } else {
+            (None, String::new())
+        };
+
+        let is_fusion_world = raw_url.to_ascii_lowercase().contains("fusion-world");
+        let category_id = match game_seg.to_ascii_lowercase().as_str() {
+            "onepiece" => Some(68),
+            "lorcana" => Some(71),
+            "dragonballsuper" if is_fusion_world => Some(80),
+            "riftbound" => Some(89),
+            "pokemon" => Some(3),
+            "starwarsunlimited" => Some(79),
+            _ => None,
+        };
+
+        let mut query = raw_slug.replace("Fusion World", "").trim().to_string();
+        if type_seg.eq_ignore_ascii_case("Elite-Trainer-Boxes")
+            && !query.to_ascii_lowercase().contains("elite trainer box")
+        {
+            query.push_str(" Elite Trainer Box");
+        }
+
+        return Some(ParsedCardLink {
+            url: trimmed.to_string(),
+            platform_label: "Cardmarket".to_string(),
+            category_id,
+            tcgplayer_product_id: None,
+            product_query: query,
+            set_hint: set_hint.map(|s| s.replace("Fusion World", "").trim().to_string()),
+        });
+    }
+
+    // 2. TCGplayer URL: /product/{productId}/{slug?}
+    if host.contains("tcgplayer.com") {
+        let prod_pos = segments
+            .iter()
+            .position(|s| s.eq_ignore_ascii_case("product"));
+        let product_id = prod_pos
+            .and_then(|pos| segments.get(pos + 1))
+            .and_then(|s| s.parse::<i64>().ok());
+        let slug = prod_pos
+            .and_then(|pos| segments.get(pos + 2))
+            .map(|s| clean_url_slug(s))
+            .unwrap_or_default();
+
+        return Some(ParsedCardLink {
+            url: trimmed.to_string(),
+            platform_label: "TCGplayer".to_string(),
+            category_id: None,
+            tcgplayer_product_id: product_id,
+            product_query: slug,
+            set_hint: None,
+        });
+    }
+
+    // 3. Other websites (eBay, Vinted, etc.)
+    let platform_label = if host.contains("ebay.") {
+        "eBay".to_string()
+    } else if host.contains("vinted.") {
+        "Vinted".to_string()
+    } else {
+        host.trim_start_matches("www.")
+            .split('.')
+            .next()
+            .map(|s| {
+                let mut chars = s.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => "Link".to_string(),
+                }
+            })
+            .unwrap_or_else(|| "Link".to_string())
+    };
+
+    let slug = segments
+        .last()
+        .map(|s| clean_url_slug(s))
+        .unwrap_or_default();
+
+    Some(ParsedCardLink {
+        url: trimmed.to_string(),
+        platform_label,
+        category_id: None,
+        tcgplayer_product_id: None,
+        product_query: slug,
+        set_hint: None,
+    })
+}
+
+fn clean_url_slug(slug: &str) -> String {
+    slug.replace(['-', '_'], " ")
+        .split_whitespace()
+        .filter(|tok| !matches!(tok.to_ascii_lowercase().as_str(), "v1" | "v2" | "v3" | "v4"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn match_from_parsed_link(
+    link: &ParsedCardLink,
+    indexed: &[(MarketProduct, HashSet<String>, HashSet<String>)],
+) -> Option<(MarketProduct, u8)> {
+    let query_tokens = token_set(&link.product_query);
+    if query_tokens.is_empty() || indexed.is_empty() {
+        return None;
+    }
+    let set_tokens = link.set_hint.as_deref().map(token_set).unwrap_or_default();
+
+    let mut best: Option<(&MarketProduct, f64)> = None;
+    for (prod, name_toks, group_toks) in indexed {
+        if let Some(cat) = link.category_id {
+            if prod.category_id != cat {
+                continue;
+            }
+        }
+        if name_toks.is_empty() {
+            continue;
+        }
+
+        let mut combined_toks = name_toks.clone();
+        combined_toks.extend(group_toks.iter().cloned());
+
+        let overlap = query_tokens.intersection(&combined_toks).count();
+        if overlap == 0 {
+            continue;
+        }
+        if query_tokens.len() >= 2 && overlap < 2 {
+            continue;
+        }
+
+        let recall = overlap as f64 / query_tokens.len() as f64;
+        let precision = overlap as f64 / name_toks.len().max(1) as f64;
+        let mut score = (2.0 * recall * precision.min(1.0)) / (recall + precision.min(1.0));
+
+        // Bonus when the Cardmarket set slug matches the TCGCSV group_name
+        if !set_tokens.is_empty() && !group_toks.is_empty() {
+            let set_overlap = set_tokens.intersection(group_toks).count();
+            if set_overlap > 0 {
+                score += 0.12 * (set_overlap as f64 / set_tokens.len() as f64);
+            }
+        }
+
+        if score >= 0.58 && best.is_none_or(|(_, s)| score > s) {
+            best = Some((prod, score));
+        }
+    }
+
+    best.map(|(prod, score)| (prod.clone(), (score * 100.0).round().min(99.0) as u8))
 }
 
 struct HistoriqueColumnMap {

@@ -481,7 +481,45 @@ function formatCompactNumber(v, unit) {
   return unit ? `${numStr} ${unit}` : numStr;
 }
 
-// --- Smart Dropdown & Pre-fill Helpers for Safe Write Mode ---
+// --- Link Button Formatter (Cardmarket, TCGplayer, eBay, etc.) ---
+function formatUrlLinkButton(rawText) {
+  const trimmed = (rawText || '').trim();
+  if (!/^https?:\/\/\S+$/i.test(trimmed)) return null;
+  let host = '';
+  try {
+    host = new URL(trimmed).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+
+  let label = 'Link';
+  let variant = 'link-other';
+  if (host.includes('cardmarket.com')) {
+    label = 'Cardmarket';
+    variant = 'link-cardmarket';
+  } else if (host.includes('tcgplayer.com')) {
+    label = 'TCGplayer';
+    variant = 'link-tcgplayer';
+  } else if (host.includes('ebay.')) {
+    label = 'eBay';
+  } else if (host.includes('vinted.')) {
+    label = 'Vinted';
+  } else {
+    const clean = host.replace(/^www\./, '').split('.')[0] || 'Link';
+    label = clean.charAt(0).toUpperCase() + clean.slice(1);
+  }
+
+  return el('a', {
+    href: trimmed,
+    target: '_blank',
+    rel: 'noopener noreferrer',
+    className: `btn-card-link ${variant}`,
+    title: `Open on ${label}: ${trimmed}`,
+    text: `${label} ↗`,
+  });
+}
+
+// --- Sortable, Filterable, Responsive Table (with Safe Write Mode support) ---
 function normalizeHeaderName(name) {
   return (name || '')
     .normalize('NFD')
@@ -944,16 +982,30 @@ function renderDataTableCard({
         if (cell.raw.value < 0) classes.push('val-negative');
       }
 
+      const linkBtn = formatUrlLinkButton(text);
       tr.appendChild(
-        el('td', {
-          className: classes.join(' '),
-          text: text || '—',
-          dataset: {
-            value: rawSortValue,
-            label: col.name,
-            rawText: text.trim(),
-          },
-        })
+        linkBtn
+          ? el(
+              'td',
+              {
+                className: classes.join(' '),
+                dataset: {
+                  value: rawSortValue,
+                  label: col.name,
+                  rawText: text.trim(),
+                },
+              },
+              linkBtn
+            )
+          : el('td', {
+              className: classes.join(' '),
+              text: text || '—',
+              dataset: {
+                value: rawSortValue,
+                label: col.name,
+                rawText: text.trim(),
+              },
+            })
       );
     }
     if (canWrite) {
@@ -1346,6 +1398,194 @@ async function renderWorksheetView(root, sheetKey) {
       );
     }
 
+    // On Rendement, automatically enrich Column 1 card links with visuals & live EUR prices (-20%)
+    if (decoded === 'rendement') {
+      try {
+        const rendMarket = await apiFetch('/api/market/rendement');
+        if (rendMarket.rows.length > 0) {
+          const pnlTone =
+            rendMarket.unrealized_pnl_eur > 0
+              ? 'positive'
+              : rendMarket.unrealized_pnl_eur < 0
+                ? 'negative'
+                : 'neutral';
+
+          stack.appendChild(
+            el(
+              'div',
+              { className: 'kpi-grid' },
+              el(
+                'div',
+                { className: 'kpi-card tone-accent' },
+                el('span', { className: 'kpi-label', text: 'Rendement Live Value (-20%)' }),
+                el('span', { className: 'kpi-value', text: rendMarket.total_market_value_formatted }),
+                el('span', {
+                  className: 'kpi-source',
+                  text: `${rendMarket.matched_links} / ${rendMarket.total_links} linked cards matched`,
+                })
+              ),
+              el(
+                'div',
+                { className: 'kpi-card tone-neutral' },
+                el('span', { className: 'kpi-label', text: 'Matched Cost Basis' }),
+                el('span', { className: 'kpi-value', text: rendMarket.matched_cost_basis_formatted }),
+                el('span', { className: 'kpi-source', text: 'From Rendement (Prix total)' })
+              ),
+              el(
+                'div',
+                { className: `kpi-card tone-${pnlTone}` },
+                el('span', { className: 'kpi-label', text: 'Live Est. P&L (-20%)' }),
+                el('span', { className: 'kpi-value', text: rendMarket.unrealized_pnl_formatted }),
+                el('span', { className: 'kpi-source', text: 'Hover prices to see raw TCGCSV EUR' })
+              )
+            )
+          );
+
+          const rendTbody = el('tbody');
+          for (const item of rendMarket.rows) {
+            const mp = item.matched_product;
+            const trendClass =
+              item.price_trend === 'higher'
+                ? 'num-cell val-positive'
+                : item.price_trend === 'lower'
+                  ? 'num-cell val-negative'
+                  : 'num-cell';
+
+            const linkBtn = formatUrlLinkButton(item.source_url) || item.platform_label;
+            const matchCell = mp
+              ? el(
+                  'div',
+                  { className: 'product-cell' },
+                  mp.image_url
+                    ? el('img', {
+                        src: mp.image_url,
+                        alt: mp.name,
+                        className: 'product-thumb',
+                        loading: 'lazy',
+                      })
+                    : null,
+                  el(
+                    'div',
+                    { className: 'product-info' },
+                    el('span', { className: 'product-title', text: mp.name }),
+                    el('span', {
+                      className: 'product-sub',
+                      text: `${mp.game_name} · ${mp.group_name}`,
+                    })
+                  )
+                )
+              : el('span', { className: 'pill pill-missing', text: 'Unmatched (Sync catalog)' });
+
+            const unitNode =
+              item.unit_market_eur != null && item.unit_tcgcsv_eur != null
+                ? el('span', {
+                    className: 'price-hover',
+                    tabindex: '0',
+                    title: `TCGCSV: ${item.unit_tcgcsv_formatted}`,
+                    dataset: { tooltip: `TCGCSV: ${item.unit_tcgcsv_formatted}` },
+                    text: item.unit_market_formatted,
+                  })
+                : item.unit_market_formatted;
+
+            const totalNode =
+              item.total_market_eur != null && item.total_tcgcsv_eur != null
+                ? el('span', {
+                    className: 'price-hover',
+                    tabindex: '0',
+                    title: `TCGCSV: ${item.total_tcgcsv_formatted}`,
+                    dataset: { tooltip: `TCGCSV: ${item.total_tcgcsv_formatted}` },
+                    text: item.total_market_formatted,
+                  })
+                : item.total_market_formatted;
+
+            rendTbody.appendChild(
+              el(
+                'tr',
+                {},
+                el('td', { dataset: { label: 'Link' } }, linkBtn),
+                el('td', { dataset: { label: 'Item' } }, el('strong', { text: item.item_name })),
+                el('td', { className: 'num-cell', dataset: { label: 'Qty' }, text: String(item.quantity) }),
+                el('td', { className: 'num-cell', dataset: { label: 'Cost Total' }, text: item.total_cost_formatted }),
+                el('td', { dataset: { label: 'Card Visual & Match' } }, matchCell),
+                el('td', { className: trendClass, dataset: { label: 'Live Unit (-20%)' } }, unitNode),
+                el('td', { className: trendClass, dataset: { label: 'Live Total (-20%)' } }, totalNode),
+                el('td', {
+                  className: trendClass,
+                  dataset: { label: 'Est. P&L (€)' },
+                  text: item.unrealized_pnl_formatted,
+                }),
+                el(
+                  'td',
+                  { dataset: { label: 'Match' } },
+                  el('button', {
+                    type: 'button',
+                    className: 'btn btn-secondary btn-xs',
+                    text: mp ? 'Change' : 'Match',
+                    onClick: () =>
+                      openProductMatcherModal(item, () => {
+                        renderWorksheetView(root, sheetKey);
+                      }),
+                  })
+                )
+              )
+            );
+          }
+
+          stack.appendChild(
+            el(
+              'section',
+              { className: 'card' },
+              el(
+                'div',
+                { className: 'card-header' },
+                el(
+                  'div',
+                  {},
+                  el('h2', {
+                    className: 'card-title',
+                    text: 'Live Card Visuals & Market Valuation (from Column 1 Links)',
+                  }),
+                  el('p', {
+                    className: 'card-subtitle',
+                    text: 'Hover any card visual to enlarge it. Hover any price to see raw TCGCSV EUR. Sync all games in Market Prices to populate visuals.',
+                  })
+                ),
+                el('a', { href: '#market', className: 'btn btn-secondary', text: 'Sync Market Catalog' })
+              ),
+              el(
+                'div',
+                { className: 'table-wrapper', tabindex: '0', role: 'region', 'aria-label': 'Rendement live card valuation' },
+                el(
+                  'table',
+                  { className: 'data-table' },
+                  el(
+                    'thead',
+                    {},
+                    el(
+                      'tr',
+                      {},
+                      el('th', { scope: 'col', text: 'Link' }),
+                      el('th', { scope: 'col', text: 'Item' }),
+                      el('th', { scope: 'col', text: 'Qty' }),
+                      el('th', { scope: 'col', text: 'Cost Total' }),
+                      el('th', { scope: 'col', text: 'Card Visual & Match' }),
+                      el('th', { scope: 'col', text: 'Live Unit (-20%)' }),
+                      el('th', { scope: 'col', text: 'Live Total (-20%)' }),
+                      el('th', { scope: 'col', text: 'Est. P&L (€)' }),
+                      el('th', { scope: 'col', text: 'Match' })
+                    )
+                  ),
+                  rendTbody
+                )
+              )
+            )
+          );
+        }
+      } catch {
+        // Non-fatal: still render full Rendement sheet below
+      }
+    }
+
     stack.appendChild(
       renderDataTableCard({
         title: data.resolved_title,
@@ -1571,7 +1811,116 @@ async function renderSettingsView(root) {
 
   const stack = el('div', { className: 'section-stack' });
 
-  // 1. Google Account Card
+  // 1. Google Account & OAuth Credentials Card
+  const isDesktopApp = Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
+
+  const connectBtn = isDesktopApp
+    ? el('button', {
+        type: 'button',
+        className: 'btn btn-primary',
+        disabled: !s?.oauth_configured,
+        text: s?.authenticated ? 'Reconnect Google Account' : 'Connect Google Account',
+        onClick: async () => {
+          try {
+            await apiFetch('/api/auth/google/open-browser', { method: 'POST' });
+            setBanner(
+              'info',
+              'Opened Google Sign-In in your browser. Complete sign-in there and Archon will connect automatically.'
+            );
+            const waitTimer = setInterval(async () => {
+              await refreshStatus();
+              if (state.status?.authenticated && state.status?.write_enabled) {
+                clearInterval(waitTimer);
+                setBanner('success', 'Google account connected!');
+                if (state.currentRoute === 'settings') await renderSettingsView(root);
+              }
+            }, 2000);
+            setTimeout(() => clearInterval(waitTimer), 120_000);
+          } catch (err) {
+            setBanner('error', err.message);
+          }
+        },
+      })
+    : el('a', {
+        href: '/api/auth/google/start',
+        className: 'btn btn-primary',
+        text: s?.authenticated ? 'Reconnect Google Account' : 'Connect Google Account',
+      });
+
+  const clientIdInput = el('input', {
+    id: 'oauth-client-id',
+    type: 'text',
+    className: 'input',
+    placeholder: 'xxxxxxxxxxxx.apps.googleusercontent.com',
+  });
+  const clientSecretInput = el('input', {
+    id: 'oauth-client-secret',
+    type: 'password',
+    className: 'input',
+    placeholder: 'GOCSPX-…',
+  });
+  const saveOauthBtn = el('button', {
+    type: 'submit',
+    className: 'btn btn-secondary',
+    text: 'Save Credentials to Keychain',
+  });
+
+  const oauthCredsForm = el(
+    'details',
+    { open: !s?.oauth_configured, style: 'margin-top:16px;' },
+    el('summary', {
+      style: 'cursor:pointer; font-size:13px; font-weight:600; color:var(--text-muted); margin-bottom:10px;',
+      text: s?.oauth_configured
+        ? 'Update Google OAuth Client ID & Secret (already configured)'
+        : 'Step 1: Enter Google OAuth Client ID & Secret (saved in OS Keychain)',
+    }),
+    el(
+      'form',
+      {
+        className: 'form-grid',
+        onSubmit: async (e) => {
+          e.preventDefault();
+          saveOauthBtn.disabled = true;
+          try {
+            await apiFetch('/api/config/oauth', {
+              method: 'POST',
+              body: {
+                client_id: clientIdInput.value.trim(),
+                client_secret: clientSecretInput.value.trim(),
+              },
+            });
+            clientIdInput.value = '';
+            clientSecretInput.value = '';
+            await refreshStatus();
+            setBanner('success', 'Google OAuth credentials saved securely in your OS Keychain.');
+            await renderSettingsView(root);
+          } catch (err) {
+            setBanner('error', err.message);
+          } finally {
+            saveOauthBtn.disabled = false;
+          }
+        },
+      },
+      el(
+        'div',
+        { className: 'field' },
+        el('label', { for: 'oauth-client-id', text: 'Google Client ID' }),
+        clientIdInput
+      ),
+      el(
+        'div',
+        { className: 'field' },
+        el('label', { for: 'oauth-client-secret', text: 'Google Client Secret' }),
+        clientSecretInput,
+        el('span', {
+          className: 'field-hint',
+          text: 'Stored locally in macOS Keychain / Windows Credential Manager. Never shared with the browser.',
+        })
+      ),
+      el('div', { className: 'button-row' }, saveOauthBtn)
+    )
+  );
+
   const googleCard = el(
     'section',
     { className: 'card' },
@@ -1597,7 +1946,7 @@ async function renderSettingsView(root) {
           'div',
           { className: 'banner banner-warning', style: 'margin:0 0 14px 0;' },
           el('span', {
-            text: 'GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are not configured in .env yet. See README.md for step-by-step Google Cloud setup.',
+            text: 'Enter your Google Client ID and Client Secret below to enable Google sign-in (saved securely in your OS Keychain—no .env file required).',
           })
         )
       : null,
@@ -1623,11 +1972,7 @@ async function renderSettingsView(root) {
     el(
       'div',
       { className: 'button-row' },
-      el('a', {
-        href: '/api/auth/google/start',
-        className: 'btn btn-primary',
-        text: s?.authenticated ? 'Reconnect Google Account' : 'Connect Google Account',
-      }),
+      connectBtn,
       s?.authenticated
         ? el('button', {
             type: 'button',
@@ -1642,7 +1987,8 @@ async function renderSettingsView(root) {
             },
           })
         : null
-    )
+    ),
+    oauthCredsForm
   );
   stack.appendChild(googleCard);
 
@@ -1826,11 +2172,13 @@ async function renderCurrentRoute() {
 
 // --- Market Prices & Historique 2026 Live Valuation ---
 const MARKET_GAMES = [
-  { id: '', label: 'All 4 Games' },
+  { id: '', label: 'All 6 Games' },
   { id: '68', label: 'One Piece' },
   { id: '71', label: 'Lorcana' },
   { id: '80', label: 'DBZ Fusion World' },
   { id: '89', label: 'Riftbound' },
+  { id: '3', label: 'Pokemon' },
+  { id: '79', label: 'Star Wars Unlimited' },
 ];
 
 let marketSyncPoller = null;
@@ -2026,11 +2374,65 @@ async function renderMarketView(root) {
     const stack = el('div', { className: 'section-stack' });
 
     // 1. Catalog Sync & FX Status Card
+    const exportMatchesBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-secondary',
+      text: 'Export Matches',
+      title: 'Download your matched cards as JSON to share with a partner',
+      onClick: async () => {
+        try {
+          const bundle = await apiFetch('/api/market/links/export');
+          const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = el('a', { href: url, download: 'archon-card-matches.json' });
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          setBanner('success', `Exported ${bundle.links.length} card matches to archon-card-matches.json.`);
+        } catch (err) {
+          setBanner('error', `Export failed: ${err.message}`);
+        }
+      },
+    });
+
+    const importFileInput = el('input', {
+      type: 'file',
+      accept: 'application/json,.json',
+      hidden: true,
+    });
+    importFileInput.addEventListener('change', async () => {
+      const file = importFileInput.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const bundle = JSON.parse(text);
+        const res = await apiFetch('/api/market/links/import', {
+          method: 'POST',
+          body: bundle,
+        });
+        setBanner('success', `Imported ${res.imported} card matches from ${file.name}.`);
+        await renderMarketView(root);
+      } catch (err) {
+        setBanner('error', `Import failed: ${err.message}`);
+      } finally {
+        importFileInput.value = '';
+      }
+    });
+
+    const importMatchesBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-secondary',
+      text: 'Import Matches',
+      title: 'Import a partner’s archon-card-matches.json file',
+      onClick: () => importFileInput.click(),
+    });
+
     const syncBtn = el('button', {
       type: 'button',
       className: 'btn btn-primary',
       disabled: marketStatus.is_syncing,
-      text: marketStatus.is_syncing ? 'Syncing Prices…' : 'Sync Online Prices (All 4 Games)',
+      text: marketStatus.is_syncing ? 'Syncing Prices…' : 'Sync Online Prices (All 6 Games)',
       onClick: async () => {
         syncBtn.disabled = true;
         await apiFetch('/api/market/sync', { method: 'POST', body: {} });
@@ -2074,7 +2476,7 @@ async function renderMarketView(root) {
               text: `Source: TCGCSV adjusted -20% for Cardmarket EU (hover any price to see raw TCGCSV EUR) · FX: 1 USD = ${marketStatus.usd_to_eur.toFixed(4)} € (${marketStatus.fx_source})`,
             })
           ),
-          syncBtn
+          el('div', { className: 'button-row' }, exportMatchesBtn, importMatchesBtn, importFileInput, syncBtn)
         ),
         marketStatus.progress_message
           ? el(

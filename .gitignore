@@ -1,4 +1,7 @@
 /target
+/src-tauri/target
+/src-tauri/gen
+/dist
 .env
 *.db
 *.db-shm

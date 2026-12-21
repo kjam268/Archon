@@ -5,8 +5,8 @@ use crate::dashboard::{
 use crate::error::AppError;
 use crate::google_auth::GoogleAuthService;
 use crate::market_prices::{
-    MarketPriceService, MarketProduct, MarketStatusResponse, MarketSyncRequest,
-    SavePriceLinkRequest, StockValuationResponse,
+    MarketPriceService, MarketProduct, MarketStatusResponse, MarketSyncRequest, PriceLinksBundle,
+    RendementMarketResponse, SavePriceLinkRequest, StockValuationResponse,
 };
 use crate::models::{
     AppendRowRequest, ConnectionStatus, DashboardResponse, SaveMappingRequest,
@@ -23,9 +23,13 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
+
+const EMBEDDED_INDEX_HTML: &[u8] = include_bytes!("../static/index.html");
+const EMBEDDED_STYLES_CSS: &[u8] = include_bytes!("../static/styles.css");
+const EMBEDDED_APP_JS: &[u8] = include_bytes!("../static/app.js");
+const EMBEDDED_LOGO_PNG: &[u8] = include_bytes!("../static/logo.png");
 
 #[derive(Clone)]
 pub struct AppState {
@@ -45,6 +49,18 @@ pub struct MarketSearchQuery {
 pub struct MarketSyncStartResponse {
     pub started: bool,
     pub message: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ImportLinksResponse {
+    pub ok: bool,
+    pub imported: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SaveOAuthClientRequest {
+    pub client_id: String,
+    pub client_secret: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -83,11 +99,16 @@ pub fn build_router(state: AppState) -> Router {
         .route("/status", get(get_status))
         .route("/sync/status", get(get_sync_status))
         .route("/sync/refresh", post(trigger_refresh))
-        // Google OAuth 2.0 (strictly read-only scope)
+        // Google OAuth 2.0 (Safe Write Mode)
         .route("/auth/google/start", get(start_google_auth))
+        .route(
+            "/auth/google/open-browser",
+            post(open_google_auth_in_browser),
+        )
         .route("/auth/google/callback", get(google_auth_callback))
         .route("/auth/google/disconnect", post(disconnect_google))
-        // Spreadsheet configuration & discovery
+        // Spreadsheet & OAuth configuration
+        .route("/config/oauth", post(save_oauth_client_config))
         .route(
             "/config/spreadsheet",
             get(get_spreadsheet_config).post(save_spreadsheet_config),
@@ -105,13 +126,19 @@ pub fn build_router(state: AppState) -> Router {
         .route("/market/sync", post(start_market_sync))
         .route("/market/search", get(search_market_catalog))
         .route("/market/valuation", get(get_market_valuation))
-        .route("/market/link", post(save_market_link));
-
-    let static_service = ServeDir::new("static").fallback(ServeFile::new("static/index.html"));
+        .route("/market/rendement", get(get_rendement_market))
+        .route("/market/link", post(save_market_link))
+        .route("/market/links/export", get(export_market_links))
+        .route("/market/links/import", post(import_market_links));
 
     Router::new()
         .nest("/api", api_routes)
-        .fallback_service(static_service)
+        .route("/", get(serve_index))
+        .route("/index.html", get(serve_index))
+        .route("/styles.css", get(serve_styles))
+        .route("/app.js", get(serve_app_js))
+        .route("/logo.png", get(serve_logo))
+        .fallback(get(serve_index))
         .with_state(state)
         .layer(middleware::from_fn(require_same_origin_on_mutations))
         .layer(SetResponseHeaderLayer::if_not_present(
@@ -209,6 +236,64 @@ async fn get_sync_status(State(state): State<AppState>) -> Json<SyncStatus> {
 async fn start_google_auth(State(state): State<AppState>) -> Result<impl IntoResponse, AppError> {
     let (auth_url, _state) = state.auth.create_authorization_url()?;
     Ok(Redirect::temporary(&auth_url))
+}
+
+async fn open_google_auth_in_browser(
+    State(state): State<AppState>,
+) -> Result<Json<OkResponse>, AppError> {
+    let (auth_url, _state) = state.auth.create_authorization_url()?;
+    open::that(&auth_url)
+        .map_err(|e| AppError::NetworkError(format!("Could not open system browser: {e}")))?;
+    Ok(Json(OkResponse { ok: true }))
+}
+
+async fn save_oauth_client_config(
+    State(state): State<AppState>,
+    Json(payload): Json<SaveOAuthClientRequest>,
+) -> Result<Json<OkResponse>, AppError> {
+    state
+        .auth
+        .save_oauth_client_credentials(&payload.client_id, &payload.client_secret)?;
+    Ok(Json(OkResponse { ok: true }))
+}
+
+fn serve_asset(disk_path: &str, embedded: &'static [u8], content_type: &'static str) -> Response {
+    // In local dev mode, prefer disk file if present so UI tweaks appear on refresh;
+    // in bundled desktop apps, seamlessly serve the embedded bytes compiled into the binary.
+    let bytes = std::fs::read(disk_path).unwrap_or_else(|_| embedded.to_vec());
+    (
+        [(header::CONTENT_TYPE, HeaderValue::from_static(content_type))],
+        bytes,
+    )
+        .into_response()
+}
+
+async fn serve_index() -> Response {
+    serve_asset(
+        "static/index.html",
+        EMBEDDED_INDEX_HTML,
+        "text/html; charset=utf-8",
+    )
+}
+
+async fn serve_styles() -> Response {
+    serve_asset(
+        "static/styles.css",
+        EMBEDDED_STYLES_CSS,
+        "text/css; charset=utf-8",
+    )
+}
+
+async fn serve_app_js() -> Response {
+    serve_asset(
+        "static/app.js",
+        EMBEDDED_APP_JS,
+        "application/javascript; charset=utf-8",
+    )
+}
+
+async fn serve_logo() -> Response {
+    serve_asset("static/logo.png", EMBEDDED_LOGO_PNG, "image/png")
 }
 
 async fn google_auth_callback(
@@ -504,10 +589,36 @@ async fn get_market_valuation(
     Ok(Json(valuation))
 }
 
+async fn get_rendement_market(
+    State(state): State<AppState>,
+) -> Result<Json<RendementMarketResponse>, AppError> {
+    let snapshot = ensure_snapshot(&state).await?;
+    let cfg = state.sync.get_config().await?;
+    let valuation = state
+        .market
+        .evaluate_rendement_links(&snapshot, &cfg.worksheet_mapping)
+        .await?;
+    Ok(Json(valuation))
+}
+
 async fn save_market_link(
     State(state): State<AppState>,
     Json(payload): Json<SavePriceLinkRequest>,
 ) -> Result<Json<OkResponse>, AppError> {
     state.market.save_price_link(&payload).await?;
     Ok(Json(OkResponse { ok: true }))
+}
+
+async fn export_market_links(
+    State(state): State<AppState>,
+) -> Result<Json<PriceLinksBundle>, AppError> {
+    Ok(Json(state.market.export_price_links().await?))
+}
+
+async fn import_market_links(
+    State(state): State<AppState>,
+    Json(payload): Json<PriceLinksBundle>,
+) -> Result<Json<ImportLinksResponse>, AppError> {
+    let imported = state.market.import_price_links(&payload).await?;
+    Ok(Json(ImportLinksResponse { ok: true, imported }))
 }

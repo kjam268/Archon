@@ -1,0 +1,69 @@
+name: Build Archon Installers (macOS & Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-installers:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: '--bundles app'
+          - platform: windows-latest
+            args: '--bundles nsis,msi'
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target, src-tauri -> src-tauri/target'
+
+      - name: Run Rust test suite
+        run: cargo test
+
+      - name: Setup Node.js (for Tauri CLI)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build native installer with Tauri v2
+        run: npx -y @tauri-apps/cli@2 build ${{ matrix.args }}
+
+      - name: Package macOS DMG installer
+        if: matrix.platform == 'macos-latest'
+        run: |
+          mkdir -p dist /tmp/archon_dmg
+          cp -R src-tauri/target/release/bundle/macos/Archon.app /tmp/archon_dmg/
+          ln -s /Applications /tmp/archon_dmg/Applications
+          hdiutil create -volname "Archon" -srcfolder /tmp/archon_dmg -ov -format UDZO dist/Archon-macOS.dmg
+
+      - name: Upload macOS installers
+        if: matrix.platform == 'macos-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Archon-macOS-Installer
+          path: dist/Archon-macOS.dmg
+
+      - name: Upload Windows installers
+        if: matrix.platform == 'windows-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Archon-Windows-Installer
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi

@@ -986,3 +986,62 @@ async fn test_safe_write_mode_formula_protection_and_conflict_detection() {
         .unwrap();
     assert_eq!(inject_resp.status(), StatusCode::BAD_REQUEST);
 }
+
+#[test]
+fn test_card_link_parsing_cardmarket_tcgplayer_and_others() {
+    use kk_tcg_dashboard::market_prices::parse_card_link;
+
+    let cm_lorcana = parse_card_link(
+        "https://www.cardmarket.com/fr/Lorcana/Products/Booster-Boxes/The-First-Chapter-Booster-Box?language=2",
+    )
+    .unwrap();
+    assert_eq!(cm_lorcana.platform_label, "Cardmarket");
+    assert_eq!(cm_lorcana.category_id, Some(71));
+    assert_eq!(cm_lorcana.product_query, "The First Chapter Booster Box");
+
+    let cm_single = parse_card_link(
+        "https://www.cardmarket.com/fr/DragonBallSuper/Products/Singles/Special-Tournament-Promos-Fusion-World/Vegeta-FP-007-Fusion-World?language=1",
+    )
+    .unwrap();
+    assert_eq!(cm_single.platform_label, "Cardmarket");
+    assert_eq!(cm_single.category_id, Some(80));
+    assert!(cm_single.product_query.contains("Vegeta FP 007"));
+
+    let tcg =
+        parse_card_link("https://www.tcgplayer.com/product/500001/one-piece-op09-box").unwrap();
+    assert_eq!(tcg.platform_label, "TCGplayer");
+    assert_eq!(tcg.tcgplayer_product_id, Some(500001));
+
+    let ebay = parse_card_link("https://www.ebay.fr/itm/123456789").unwrap();
+    assert_eq!(ebay.platform_label, "eBay");
+
+    assert!(parse_card_link("not a url").is_none());
+}
+
+#[tokio::test]
+async fn test_export_and_import_price_links_for_partner_sharing() {
+    let pool_a = init_db_pool("sqlite::memory:").await.unwrap();
+    let market_a = MarketPriceService::new(pool_a);
+    market_a
+        .save_price_link(&SavePriceLinkRequest {
+            item_key: "Display OP09".to_string(),
+            item_label: "Display OP09".to_string(),
+            product_id: Some(500001),
+        })
+        .await
+        .unwrap();
+
+    let bundle = market_a.export_price_links().await.unwrap();
+    assert_eq!(bundle.links.len(), 1);
+    assert_eq!(bundle.links[0].product_id, 500001);
+
+    // Partner's fresh SQLite database imports the bundle
+    let pool_b = init_db_pool("sqlite::memory:").await.unwrap();
+    let market_b = MarketPriceService::new(pool_b);
+    let count = market_b.import_price_links(&bundle).await.unwrap();
+    assert_eq!(count, 1);
+
+    let re_exported = market_b.export_price_links().await.unwrap();
+    assert_eq!(re_exported.links.len(), 1);
+    assert_eq!(re_exported.links[0].item_label, "Display OP09");
+}

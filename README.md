@@ -1,19 +1,51 @@
-# Archon — Read-Only Google Sheets Financial Dashboard
+# Archon — Google Sheets Financial & TCG Market Dashboard
 
-A secure, modern, **strictly read-only** financial dashboard built in Rust (Axum + Tokio + SQLx/SQLite) that uses your private Google Sheets workbook as the single source of truth.
-
-> **Strictly Read-Only Guarantee:** This application only requests the `https://www.googleapis.com/auth/spreadsheets.readonly` Google OAuth scope and only implements read-only `GET` requests to the Google Sheets API. It cannot edit cells, add rows, delete records, or modify formulas. Google Sheets remains the only place where business data is edited.
+A secure, modern financial & TCG portfolio dashboard built in Rust (Axum + Tokio + SQLx/SQLite) that uses your private Google Sheets workbook as the single source of truth, with **Safe Write Mode** and live online EUR card pricing.
 
 ---
 
 ## Features
 
 - **Private Google Sheets Support** via Google OAuth 2.0 Authorization Code flow with **PKCE (S256)** and cryptographic **state validation**.
-- **macOS Keychain Credential Storage**: OAuth access and refresh tokens are stored securely in your OS Keychain (`kk-tcg-dashboard`), never in SQLite, Git, or browser JavaScript.
-- **Automatic Token Refresh**: Expired access tokens are refreshed transparently on the Rust backend.
-- **Dynamic Worksheet Discovery & Mapping**: Supports the expected K&K TCG worksheets (`Bilan`, `Mensuel`, `Achats`, `Ventes`, `Frais`, `Réglages`, `Historique 2026`, `Rendement`), gracefully detects missing/renamed/extra sheets, and lets you map renamed tabs from the **Workbook Explorer** without touching code.
-- **Reliable Auto-Sync & Offline Cache**: Auto-refreshes every 60 seconds (configurable), prevents duplicate simultaneous API calls, and keeps displaying the last valid cached snapshot with a clear warning if Google is temporarily unreachable.
-- **Modern Responsive Dashboard**: Financial KPI cards, SVG charts derived directly from Google Sheets calculated values, and sortable/searchable/filterable read-only tables across desktop, tablet, and mobile.
+- **Safe Write Mode**:
+  - Add and edit rows directly on input worksheets (**`Achats`**, **`Ventes`**, **`Frais`**, **`Historique 2026`**) with smart dropdowns and automatic pre-fill (next Lot number, today's date, default quantity).
+  - **Formula protection & conflict detection**: Formula cells (`=...`) are hidden from edit modals and locked server-side; summary sheets (`Bilan`, `Mensuel`, `Rendement`, `Réglages`) remain strictly read-only.
+- **Online TCG Market Prices (EUR, -20% Cardmarket Adj.)**:
+  - Free daily catalog via **TCGCSV** + live ECB USD→EUR exchange rate across **One Piece**, **Lorcana**, **DBZ Fusion World**, **Riftbound**, **Pokémon**, and **Star Wars Unlimited** (singles & sealed).
+  - Evaluates both **`Historique 2026`** stock and **`Rendement`** Column 1 Cardmarket/TCGplayer links with hoverable card visuals, hoverable raw TCGCSV EUR tooltips, and green/red P&L color coding.
+  - **Partner Export / Import**: Export your matched cards (`archon-card-matches.json`) and share them with teammates so nobody has to re-match cards twice.
+- **OS Keychain Credential Storage**: OAuth tokens are stored securely in macOS Keychain / Windows Credential Manager (`kk-tcg-dashboard`), never in SQLite, Git, or browser JavaScript.
+- **Reliable Auto-Sync & Local Cache**: Auto-refreshes every 60 seconds (configurable) and keeps displaying cached data with a warning if Google is temporarily unreachable.
+
+---
+
+## Sharing Archon with a Partner (Team Setup — Option A)
+
+Because Google Sheets is the single source of truth, each partner can run Archon locally on their own Mac or Windows PC and stay automatically in sync:
+
+### Step 1 — Owner (one-time setup)
+1. **Google Cloud Console → Google Auth Platform → Audience → Test users**: add your partner's primary Gmail address and click **Save**.
+2. **Google Sheets → Share**: share your native Google Sheet with your partner's Gmail address (**Editor** if they should use Safe Write Mode, or **Viewer** for read-only).
+3. Send your partner the `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` from your `.env` via a private encrypted channel (e.g., 1Password, Signal, WhatsApp) — **never commit `.env` to Git**.
+4. *(Optional)* In Archon → **Market Prices**, click **Export Matches** and send them `archon-card-matches.json` so they get all your card matches instantly.
+
+### Step 2 — Partner (on their Mac or Windows PC)
+1. Install Rust from [rustup.rs](https://rustup.rs/) (macOS/Linux: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`; Windows: download and run `rustup-init.exe`).
+2. Clone the repository:
+   ```bash
+   git clone https://github.com/kjam268/Archon.git
+   cd Archon
+   ```
+3. Create `.env` from `.env.example` and paste the shared `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`:
+   ```bash
+   cp .env.example .env
+   ```
+4. Start Archon:
+   ```bash
+   cargo run
+   ```
+5. Open `http://127.0.0.1:3000/#settings`, click **Connect Google Account** (sign in with their own Gmail and tick the Google Sheets permission box), paste the shared Google Sheet URL, and click **Save Connection**.
+6. Go to **Market Prices**, click **Sync Online Prices (All 6 Games)**, and *(optional)* click **Import Matches** to load `archon-card-matches.json`.
 
 ---
 
