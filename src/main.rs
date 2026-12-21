@@ -1,6 +1,7 @@
 use kk_tcg_dashboard::google_auth::{GoogleAuthService, GoogleOAuthConfig, KeychainTokenStore};
 use kk_tcg_dashboard::google_sheets::GoogleSheetsClient;
 use kk_tcg_dashboard::init_db_pool;
+use kk_tcg_dashboard::market_prices::MarketPriceService;
 use kk_tcg_dashboard::routes::{build_router, AppState};
 use kk_tcg_dashboard::spreadsheet_config::{clamp_refresh_interval, DEFAULT_REFRESH_INTERVAL_SECS};
 use kk_tcg_dashboard::sync_service::SyncService;
@@ -41,6 +42,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let auth_service = Arc::new(GoogleAuthService::new(oauth_config, token_store));
     let sheets_client = GoogleSheetsClient::new();
 
+    let market_service = Arc::new(MarketPriceService::new(pool.clone()));
+
     let sync_service = Arc::new(
         SyncService::new(
             pool,
@@ -57,16 +60,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState {
         auth: auth_service,
         sync: sync_service,
+        market: market_service,
     };
 
     let app = build_router(state);
     let addr: SocketAddr = format!("{host}:{port}").parse()?;
 
-    info!("K&K TCG Read-Only Google Sheets Dashboard listening on http://{addr}");
+    info!("Archon Read-Only Google Sheets Dashboard listening on http://{addr}");
     info!("Read-only mode enforced: Google Sheets write operations are disabled.");
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+            info!("Shutdown signal received; stopping Archon dashboard cleanly...");
+        })
+        .await?;
 
     Ok(())
 }

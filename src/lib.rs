@@ -2,6 +2,7 @@ pub mod dashboard;
 pub mod error;
 pub mod google_auth;
 pub mod google_sheets;
+pub mod market_prices;
 pub mod models;
 pub mod routes;
 pub mod spreadsheet_config;

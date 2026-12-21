@@ -12,9 +12,8 @@ use tokio::sync::Mutex as AsyncMutex;
 use tracing::{info, warn};
 use url::Url;
 
-/// Minimum required Google OAuth scopes — STRICTLY READ-ONLY for Google Sheets.
-pub const GOOGLE_OAUTH_SCOPES: &str =
-    "https://www.googleapis.com/auth/spreadsheets.readonly openid email";
+/// Google OAuth scopes for Safe Write Mode (read/write on Google Sheets + identity).
+pub const GOOGLE_OAUTH_SCOPES: &str = "https://www.googleapis.com/auth/spreadsheets openid email";
 
 const KEYCHAIN_SERVICE: &str = "kk-tcg-dashboard";
 const KEYCHAIN_ACCOUNT: &str = "google_oauth_tokens";
@@ -242,7 +241,6 @@ impl GoogleAuthService {
             .append_pair("scope", GOOGLE_OAUTH_SCOPES)
             .append_pair("access_type", "offline")
             .append_pair("prompt", "consent")
-            .append_pair("include_granted_scopes", "true")
             .append_pair("state", &state)
             .append_pair("code_challenge", &code_challenge)
             .append_pair("code_challenge_method", "S256");
@@ -324,7 +322,7 @@ impl GoogleAuthService {
         self.token_store.save(&stored)?;
         info!(
             account = email.as_deref().unwrap_or("unknown"),
-            "Google account connected with read-only Sheets scope"
+            "Google account connected with Google Sheets scope"
         );
         Ok(email)
     }
@@ -420,6 +418,21 @@ impl GoogleAuthService {
                 warn!(error = %e, "Failed to read Keychain token store");
                 (false, None)
             }
+        }
+    }
+
+    /// Returns true if the stored OAuth token includes the read/write `spreadsheets` scope.
+    pub fn has_write_scope(&self) -> bool {
+        match self.token_store.load() {
+            Ok(Some(tokens)) => tokens
+                .scope
+                .as_deref()
+                .map(|s| {
+                    s.split_whitespace()
+                        .any(|part| part == "https://www.googleapis.com/auth/spreadsheets")
+                })
+                .unwrap_or(false),
+            _ => false,
         }
     }
 

@@ -1,19 +1,25 @@
 use crate::dashboard::{
-    build_dashboard, build_worksheet_response, build_worksheets_overview, resolve_worksheet,
+    build_dashboard, build_worksheet_response, build_worksheets_overview, is_worksheet_editable,
+    resolve_worksheet,
 };
 use crate::error::AppError;
 use crate::google_auth::GoogleAuthService;
+use crate::market_prices::{
+    MarketPriceService, MarketProduct, MarketStatusResponse, MarketSyncRequest,
+    SavePriceLinkRequest, StockValuationResponse,
+};
 use crate::models::{
-    ConnectionStatus, DashboardResponse, SaveMappingRequest, SaveSpreadsheetRequest,
-    SpreadsheetConfig, SyncStatus, TestConnectionResponse, WorksheetDataResponse,
-    WorksheetsOverviewResponse,
+    AppendRowRequest, ConnectionStatus, DashboardResponse, SaveMappingRequest,
+    SaveSpreadsheetRequest, SpreadsheetConfig, SyncStatus, TestConnectionResponse,
+    UpdateRowRequest, WorksheetDataResponse, WorksheetsOverviewResponse,
 };
 use crate::spreadsheet_config::{clamp_refresh_interval, extract_spreadsheet_id};
 use crate::sync_service::SyncService;
-use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderValue};
-use axum::response::{IntoResponse, Redirect};
-use axum::routing::{get, post};
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -25,6 +31,25 @@ use tower_http::trace::TraceLayer;
 pub struct AppState {
     pub auth: Arc<GoogleAuthService>,
     pub sync: Arc<SyncService>,
+    pub market: Arc<MarketPriceService>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MarketSearchQuery {
+    pub q: String,
+    pub category_id: Option<i64>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MarketSyncStartResponse {
+    pub started: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OkResponse {
+    pub ok: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -69,10 +94,18 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/config/mapping", post(save_worksheet_mapping))
         .route("/config/test", post(test_spreadsheet_connection))
-        // Strictly read-only business data endpoints
+        // Worksheet data & Safe Write Mode endpoints (Achats, Ventes, Frais, Historique 2026 only)
         .route("/worksheets", get(list_worksheets))
         .route("/worksheets/{name}", get(get_worksheet_data))
-        .route("/dashboard", get(get_dashboard));
+        .route("/worksheets/{name}/rows", post(append_worksheet_row))
+        .route("/worksheets/{name}/rows/{row}", put(update_worksheet_row))
+        .route("/dashboard", get(get_dashboard))
+        // Online TCG market prices & Historique 2026 valuation (local cache only; never writes to Sheets)
+        .route("/market/status", get(get_market_status))
+        .route("/market/sync", post(start_market_sync))
+        .route("/market/search", get(search_market_catalog))
+        .route("/market/valuation", get(get_market_valuation))
+        .route("/market/link", post(save_market_link));
 
     let static_service = ServeDir::new("static").fallback(ServeFile::new("static/index.html"));
 
@@ -80,6 +113,13 @@ pub fn build_router(state: AppState) -> Router {
         .nest("/api", api_routes)
         .fallback_service(static_service)
         .with_state(state)
+        .layer(middleware::from_fn(require_same_origin_on_mutations))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tcgplayer-cdn.tcgplayer.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+            ),
+        ))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
@@ -95,8 +135,55 @@ pub fn build_router(state: AppState) -> Router {
         .layer(TraceLayer::new_for_http())
 }
 
+/// Blocks cross-site browser POST/PUT/PATCH/DELETE requests to the local server (CSRF protection).
+async fn require_same_origin_on_mutations(req: Request, next: Next) -> Response {
+    let is_safe = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    if !is_safe {
+        if let Some(fetch_site) = req
+            .headers()
+            .get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+        {
+            if fetch_site.eq_ignore_ascii_case("cross-site") {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({
+                        "error": "Cross-site request blocked.",
+                        "code": "CSRF_BLOCKED"
+                    })),
+                )
+                    .into_response();
+            }
+        }
+
+        if let Some(origin) = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+        {
+            let allowed = url::Url::parse(origin)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+                .is_some_and(|host| host == "127.0.0.1" || host == "localhost" || host == "::1");
+            if !allowed {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({
+                        "error": "Cross-origin request blocked.",
+                        "code": "CSRF_BLOCKED"
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    next.run(req).await
+}
+
 async fn get_status(State(state): State<AppState>) -> Result<Json<ConnectionStatus>, AppError> {
     let (authenticated, account_email) = state.auth.auth_summary();
+    let write_enabled = authenticated && state.auth.has_write_scope();
     let cfg = state.sync.get_config().await?;
     let sync = state.sync.sync_status().await;
 
@@ -109,7 +196,8 @@ async fn get_status(State(state): State<AppState>) -> Result<Json<ConnectionStat
         spreadsheet_url: cfg.spreadsheet_url,
         spreadsheet_title: cfg.spreadsheet_title,
         refresh_interval_secs: cfg.refresh_interval_secs,
-        read_only_enforced: true,
+        read_only_enforced: !write_enabled,
+        write_enabled,
         sync,
     }))
 }
@@ -285,6 +373,82 @@ async fn get_worksheet_data(
         &name,
         ws,
         &snapshot,
+        &cfg.worksheet_mapping,
+        status.is_stale,
+    )))
+}
+
+async fn append_worksheet_row(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Json(payload): Json<AppendRowRequest>,
+) -> Result<Json<WorksheetDataResponse>, AppError> {
+    let snapshot = ensure_snapshot(&state).await?;
+    let cfg = state.sync.get_config().await?;
+    let ws = resolve_worksheet(&snapshot, &cfg.worksheet_mapping, &name)
+        .ok_or_else(|| AppError::WorksheetNotFound(name.clone()))?;
+
+    if !is_worksheet_editable(&name, &ws.meta.title, &cfg.worksheet_mapping) {
+        return Err(AppError::WorksheetReadOnly(ws.meta.title.clone()));
+    }
+
+    for v in &payload.values {
+        if v.trim_start().starts_with('=') {
+            return Err(AppError::InvalidInput(
+                "Writing formulas ('=...') from Archon is disabled for safety.".to_string(),
+            ));
+        }
+    }
+
+    let updated_snapshot = state
+        .sync
+        .append_worksheet_row(&ws.meta.title, &payload.values)
+        .await?;
+    let updated_ws = resolve_worksheet(&updated_snapshot, &cfg.worksheet_mapping, &name)
+        .ok_or_else(|| AppError::WorksheetNotFound(name.clone()))?;
+    let status = state.sync.sync_status().await;
+
+    Ok(Json(build_worksheet_response(
+        &name,
+        updated_ws,
+        &updated_snapshot,
+        &cfg.worksheet_mapping,
+        status.is_stale,
+    )))
+}
+
+async fn update_worksheet_row(
+    State(state): State<AppState>,
+    Path((name, sheet_row)): Path<(String, usize)>,
+    Json(payload): Json<UpdateRowRequest>,
+) -> Result<Json<WorksheetDataResponse>, AppError> {
+    let snapshot = ensure_snapshot(&state).await?;
+    let cfg = state.sync.get_config().await?;
+    let ws = resolve_worksheet(&snapshot, &cfg.worksheet_mapping, &name)
+        .ok_or_else(|| AppError::WorksheetNotFound(name.clone()))?;
+
+    if !is_worksheet_editable(&name, &ws.meta.title, &cfg.worksheet_mapping) {
+        return Err(AppError::WorksheetReadOnly(ws.meta.title.clone()));
+    }
+
+    let updated_snapshot = state
+        .sync
+        .update_worksheet_row(
+            &ws.meta.title,
+            sheet_row,
+            &payload.updates,
+            payload.expected_values.as_deref(),
+        )
+        .await?;
+    let updated_ws = resolve_worksheet(&updated_snapshot, &cfg.worksheet_mapping, &name)
+        .ok_or_else(|| AppError::WorksheetNotFound(name.clone()))?;
+    let status = state.sync.sync_status().await;
+
+    Ok(Json(build_worksheet_response(
+        &name,
+        updated_ws,
+        &updated_snapshot,
+        &cfg.worksheet_mapping,
         status.is_stale,
     )))
 }
@@ -295,4 +459,55 @@ async fn ensure_snapshot(state: &AppState) -> Result<crate::models::WorkbookSnap
         return Ok(cached);
     }
     state.sync.sync_now().await
+}
+
+async fn get_market_status(
+    State(state): State<AppState>,
+) -> Result<Json<MarketStatusResponse>, AppError> {
+    Ok(Json(state.market.status().await?))
+}
+
+async fn start_market_sync(
+    State(state): State<AppState>,
+    payload: Option<Json<MarketSyncRequest>>,
+) -> Json<MarketSyncStartResponse> {
+    let category_ids = payload.and_then(|Json(p)| p.category_ids);
+    let started = state.market.start_background_sync(category_ids);
+    let message = if started {
+        "Started syncing One Piece, Lorcana, DBZ Fusion World & Riftbound prices.".to_string()
+    } else {
+        "A market price sync is already running.".to_string()
+    };
+    Json(MarketSyncStartResponse { started, message })
+}
+
+async fn search_market_catalog(
+    State(state): State<AppState>,
+    Query(params): Query<MarketSearchQuery>,
+) -> Result<Json<Vec<MarketProduct>>, AppError> {
+    let items = state
+        .market
+        .search_catalog(&params.q, params.category_id, params.limit.unwrap_or(20))
+        .await?;
+    Ok(Json(items))
+}
+
+async fn get_market_valuation(
+    State(state): State<AppState>,
+) -> Result<Json<StockValuationResponse>, AppError> {
+    let snapshot = ensure_snapshot(&state).await?;
+    let cfg = state.sync.get_config().await?;
+    let valuation = state
+        .market
+        .evaluate_historique_stock(&snapshot, &cfg.worksheet_mapping)
+        .await?;
+    Ok(Json(valuation))
+}
+
+async fn save_market_link(
+    State(state): State<AppState>,
+    Json(payload): Json<SavePriceLinkRequest>,
+) -> Result<Json<OkResponse>, AppError> {
+    state.market.save_price_link(&payload).await?;
+    Ok(Json(OkResponse { ok: true }))
 }

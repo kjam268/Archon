@@ -177,8 +177,23 @@ function renderTopbarStatus() {
   const spinner = document.getElementById('refresh-spinner');
 
   subtitle.textContent = s.spreadsheet_title
-    ? `${s.spreadsheet_title} · Read-Only Google Sheets`
-    : 'Google Sheets Source of Truth (Read-Only)';
+    ? `${s.spreadsheet_title} · ${s.write_enabled ? 'Safe Write Mode' : 'Read-Only Mode'}`
+    : 'Google Sheets Source of Truth';
+
+  const modeIcon = document.getElementById('mode-icon');
+  const modeText = document.getElementById('mode-text');
+  if (modeIcon && modeText) {
+    if (s.write_enabled) {
+      modeIcon.textContent = '✏️';
+      modeText.textContent = 'Safe Write Mode';
+    } else if (s.authenticated) {
+      modeIcon.textContent = '🔒';
+      modeText.textContent = 'Read-Only (Reconnect)';
+    } else {
+      modeIcon.textContent = '🔒';
+      modeText.textContent = 'Not Connected';
+    }
+  }
 
   lastSync.textContent = s.sync.last_synced_at
     ? `Last synced: ${formatTimestamp(s.sync.last_synced_at)}`
@@ -466,10 +481,369 @@ function formatCompactNumber(v, unit) {
   return unit ? `${numStr} ${unit}` : numStr;
 }
 
-// --- Sortable, Filterable, Responsive Read-Only Table ---
-function renderDataTableCard({ title, subtitle, columns, rows }) {
+// --- Smart Dropdown & Pre-fill Helpers for Safe Write Mode ---
+function normalizeHeaderName(name) {
+  return (name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function getTodayFormatted() {
+  const now = new Date();
+  const dd = String(now.getDate()).padStart(2, '0');
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const yyyy = now.getFullYear();
+  return `${dd}/${mm}/${yyyy}`;
+}
+
+function computeNextSequentialLot(rows, colIdx) {
+  let maxNum = 0;
+  let bestPrefix = 'L';
+  let bestWidth = 3;
+  let matchCount = 0;
+
+  for (const r of rows) {
+    const val = (r[colIdx]?.formatted || '').trim();
+    const m = val.match(/^([A-Za-z]+)(\d+)$/);
+    if (m) {
+      matchCount++;
+      const num = parseInt(m[2], 10);
+      if (num >= maxNum) {
+        maxNum = num;
+        bestPrefix = m[1];
+        bestWidth = Math.max(bestWidth, m[2].length);
+      }
+    }
+  }
+  if (matchCount === 0) return null;
+  return `${bestPrefix}${String(maxNum + 1).padStart(bestWidth, '0')}`;
+}
+
+function getColumnDropdownOptions(col, rows, sheetKey) {
+  const norm = normalizeHeaderName(col.name);
+  // Never turn free-text product/note/cost/date columns into dropdowns
+  if (
+    ['number', 'currency', 'percentage', 'date'].includes(col.col_type) ||
+    norm.includes('date') ||
+    norm.includes('produit') ||
+    norm.includes('inventaire') ||
+    norm.includes('notes') ||
+    norm.includes('commentaire') ||
+    norm.includes('montant') ||
+    norm.includes('prix') ||
+    norm.includes('cout') ||
+    norm.includes('gain') ||
+    norm.includes('revente')
+  ) {
+    return null;
+  }
+
+  // On Achats, "Lot" is sequential (L509 -> L510), not a dropdown; on Ventes/Frais it IS a dropdown!
+  if (norm === 'lot' && normalizeHeaderName(sheetKey) === 'achats') {
+    return null;
+  }
+
+  const alwaysDropdown = [
+    'plateforme',
+    'payeur',
+    'grading',
+    'societe',
+    'type',
+    'motif',
+    'language',
+    'langue',
+    'statut',
+    'status',
+    'categorie',
+    'lot',
+    'lot facultatif',
+    'note',
+  ].some((k) => norm === k || norm.startsWith(`${k} `));
+
+  const counts = new Map();
+  for (const r of rows) {
+    const v = (r[col.index]?.formatted || '').trim();
+    if (!v) continue;
+    counts.set(v, (counts.get(v) || 0) + 1);
+  }
+
+  const uniqueVals = [...counts.keys()].sort(collator.compare);
+  if (uniqueVals.length === 0) return null;
+
+  const hasRepeats = [...counts.values()].some((c) => c >= 2);
+  if (alwaysDropdown || (uniqueVals.length >= 2 && uniqueVals.length <= 25 && hasRepeats)) {
+    return uniqueVals;
+  }
+  return null;
+}
+
+function computePrefillValue(col, rows, sheetKey) {
+  const norm = normalizeHeaderName(col.name);
+
+  // Sequential Lot number (e.g. L509 -> L510) on Achats
+  if (norm === 'lot' && normalizeHeaderName(sheetKey) === 'achats') {
+    const nextLot = computeNextSequentialLot(rows, col.index);
+    if (nextLot) return { value: nextLot, hint: 'Auto-incremented' };
+  }
+
+  // Date / Date achat -> Today (DD/MM/YYYY)
+  if (col.col_type === 'date' || norm === 'date' || norm.startsWith('date ')) {
+    return { value: getTodayFormatted(), hint: 'Today' };
+  }
+
+  // Quantité -> default 1
+  if (norm === 'quantite' || norm === 'qte' || norm === 'qty') {
+    return { value: '1', hint: 'Default' };
+  }
+
+  return null;
+}
+
+function openRowEditorModal({
+  mode,
+  sheetKey,
+  sheetTitle,
+  columns,
+  allRows,
+  formulaColumns,
+  row,
+  sheetRow,
+  onSaved,
+}) {
+  const existing = document.getElementById('row-editor-dialog');
+  if (existing) existing.remove();
+
+  const formulaColSet = new Set(formulaColumns || []);
+  const errorBox = el('div');
+  const fieldTrackers = [];
+  const visibleFields = [];
+
+  for (const col of columns) {
+    const cell = row ? row[col.index] : null;
+    const isFormula = mode === 'edit' ? Boolean(cell?.is_formula) : formulaColSet.has(col.index);
+    const initialVal = mode === 'edit' ? (cell?.formatted || '') : '';
+    const isUnnamedEmpty =
+      /^Column \d+$/.test(col.name) && initialVal === '' && mode === 'add';
+
+    // 1. Completely omit locked formula fields (and empty unnamed placeholder columns on Add)
+    if (isFormula || isUnnamedEmpty) {
+      fieldTrackers.push({
+        colIndex: col.index,
+        isFormula,
+        initialVal,
+        getValue: () => (mode === 'add' ? '' : initialVal),
+      });
+      continue;
+    }
+
+    // 3. Smart pre-fill for Add mode (e.g. next Lot number, today's date, qty = 1)
+    const prefill = mode === 'add' ? computePrefillValue(col, allRows || [], sheetKey) : null;
+    const startVal = mode === 'add' ? (prefill?.value || '') : initialVal;
+
+    // 2. Dropdown select where appropriate (with "+ Custom value..." option)
+    const dropdownOptions = getColumnDropdownOptions(col, allRows || [], sheetKey);
+    let controlNode;
+    let getValue;
+
+    if (dropdownOptions) {
+      const CUSTOM_SENTINEL = '__custom__';
+      const inOptions = startVal !== '' && dropdownOptions.includes(startVal);
+
+      const selectEl = el(
+        'select',
+        { className: 'select' },
+        el('option', { value: '', text: `— Select ${col.name} —` }),
+        ...dropdownOptions.map((opt) =>
+          el('option', { value: opt, text: opt, selected: startVal === opt })
+        ),
+        el('option', {
+          value: CUSTOM_SENTINEL,
+          text: '+ Other (type custom value)…',
+          selected: startVal !== '' && !inOptions,
+        })
+      );
+
+      const customInput = el('input', {
+        type: 'text',
+        className: 'input field-custom-input',
+        value: !inOptions ? startVal : '',
+        placeholder: `Type new ${col.name}…`,
+        hidden: inOptions || startVal === '',
+      });
+
+      selectEl.addEventListener('change', () => {
+        const isCustom = selectEl.value === CUSTOM_SENTINEL;
+        customInput.hidden = !isCustom;
+        if (isCustom) customInput.focus();
+      });
+
+      controlNode = el('div', {}, selectEl, customInput);
+      getValue = () =>
+        selectEl.value === CUSTOM_SENTINEL ? customInput.value : selectEl.value;
+    } else {
+      const inputEl = el('input', {
+        type: 'text',
+        className: 'input',
+        value: startVal,
+        placeholder: `Enter ${col.name}…`,
+      });
+      controlNode = inputEl;
+      getValue = () => inputEl.value;
+    }
+
+    fieldTrackers.push({
+      colIndex: col.index,
+      isFormula: false,
+      initialVal,
+      getValue,
+    });
+
+    visibleFields.push(
+      el(
+        'div',
+        { className: 'field' },
+        el(
+          'label',
+          {},
+          col.name,
+          prefill
+            ? el('span', { className: 'prefill-hint', text: `(${prefill.hint})` })
+            : null
+        ),
+        controlNode
+      )
+    );
+  }
+
+  const submitBtn = el('button', {
+    type: 'submit',
+    className: 'btn btn-primary',
+    text: mode === 'add' ? 'Add Row to Google Sheets' : 'Save Changes',
+  });
+
+  const form = el(
+    'form',
+    {
+      className: 'form-grid',
+      onSubmit: async (e) => {
+        e.preventDefault();
+        submitBtn.disabled = true;
+        errorBox.replaceChildren();
+        try {
+          if (mode === 'add') {
+            const values = fieldTrackers.map((item) => (item.isFormula ? '' : item.getValue()));
+            await apiFetch(`/api/worksheets/${encodeURIComponent(sheetKey)}/rows`, {
+              method: 'POST',
+              body: { values },
+            });
+            setBanner('success', `Added new row to ${sheetTitle} and synced.`);
+          } else {
+            const updates = {};
+            for (const item of fieldTrackers) {
+              if (!item.isFormula) {
+                const nextVal = item.getValue();
+                if (nextVal !== item.initialVal) {
+                  updates[item.colIndex] = nextVal;
+                }
+              }
+            }
+            if (Object.keys(updates).length === 0) {
+              dialog.close();
+              return;
+            }
+            const expected_values = fieldTrackers.map((item) => item.initialVal);
+            await apiFetch(
+              `/api/worksheets/${encodeURIComponent(sheetKey)}/rows/${sheetRow}`,
+              {
+                method: 'PUT',
+                body: { updates, expected_values },
+              }
+            );
+            setBanner('success', `Updated row #${sheetRow} in ${sheetTitle} and synced.`);
+          }
+          dialog.close();
+          onSaved();
+        } catch (err) {
+          errorBox.replaceChildren(
+            el(
+              'div',
+              { className: 'banner banner-error', style: 'margin:0 0 12px 0;' },
+              el('span', { text: err.message })
+            )
+          );
+        } finally {
+          submitBtn.disabled = false;
+        }
+      },
+    },
+    errorBox,
+    ...visibleFields,
+    el(
+      'div',
+      { className: 'button-row', style: 'margin-top:8px;' },
+      submitBtn,
+      el('button', {
+        type: 'button',
+        className: 'btn btn-secondary',
+        text: 'Cancel',
+        onClick: () => dialog.close(),
+      })
+    )
+  );
+
+  const dialog = el(
+    'dialog',
+    { id: 'row-editor-dialog', className: 'matcher-dialog' },
+    el(
+      'div',
+      { className: 'dialog-header' },
+      el(
+        'div',
+        {},
+        el('h3', {
+          className: 'card-title',
+          text: mode === 'add' ? `Add Row — ${sheetTitle}` : `Edit Row #${sheetRow} — ${sheetTitle}`,
+        }),
+        el('p', {
+          className: 'card-subtitle',
+          text: 'Only editable fields are shown; formula columns are calculated automatically by Google Sheets.',
+        })
+      ),
+      el('button', {
+        type: 'button',
+        className: 'icon-btn',
+        'aria-label': 'Close',
+        text: '✕',
+        onClick: () => dialog.close(),
+      })
+    ),
+    el('div', { className: 'dialog-body' }, form)
+  );
+
+  dialog.addEventListener('click', (e) => {
+    if (e.target === dialog) dialog.close();
+  });
+
+  document.body.appendChild(dialog);
+  dialog.showModal();
+}
+
+function renderDataTableCard({
+  title,
+  subtitle,
+  columns,
+  rows,
+  editable = false,
+  sheetKey = '',
+  sheetRowNumbers = [],
+  formulaColumns = [],
+  onMutated = null,
+}) {
   const tableId = `tbl-${Math.random().toString(36).slice(2, 9)}`;
   const captionId = `${tableId}-caption`;
+  const canWrite = editable && Boolean(state.status?.write_enabled);
 
   // Detect up to 2 categorical filter columns (text columns with 2..25 unique values)
   const filterColumns = [];
@@ -540,9 +914,12 @@ function renderDataTableCard({ title, subtitle, columns, rows }) {
       )
     );
   }
+  if (canWrite) {
+    theadRow.appendChild(el('th', { scope: 'col', text: 'Edit' }));
+  }
 
   const tbody = el('tbody');
-  const allTrs = rows.map((row) => {
+  const allTrs = rows.map((row, rowIdx) => {
     const tr = el('tr');
     const searchParts = [];
     for (const col of columns) {
@@ -579,6 +956,32 @@ function renderDataTableCard({ title, subtitle, columns, rows }) {
         })
       );
     }
+    if (canWrite) {
+      const sheetRow = sheetRowNumbers[rowIdx];
+      tr.appendChild(
+        el(
+          'td',
+          { dataset: { label: 'Edit' } },
+          el('button', {
+            type: 'button',
+            className: 'btn btn-secondary btn-xs',
+            text: 'Edit',
+            onClick: () =>
+              openRowEditorModal({
+                mode: 'edit',
+                sheetKey,
+                sheetTitle: title,
+                columns,
+                allRows: rows,
+                formulaColumns,
+                row,
+                sheetRow,
+                onSaved: () => onMutated?.(),
+              }),
+          })
+        )
+      );
+    }
     tr.dataset.search = searchParts.join(' ');
     tbody.appendChild(tr);
     return tr;
@@ -587,7 +990,10 @@ function renderDataTableCard({ title, subtitle, columns, rows }) {
   const table = el(
     'table',
     { id: tableId, className: 'data-table' },
-    el('caption', { id: captionId, text: `${title} — Read-only view from Google Sheets` }),
+    el('caption', {
+      id: captionId,
+      text: `${title} — ${canWrite ? 'Safe Write Mode (formulas locked)' : 'Read-only view from Google Sheets'}`,
+    }),
     el('thead', {}, theadRow),
     tbody
   );
@@ -688,6 +1094,32 @@ function renderDataTableCard({ title, subtitle, columns, rows }) {
     table
   );
 
+  const headerAction = canWrite
+    ? el('button', {
+        type: 'button',
+        className: 'btn btn-primary',
+        text: '+ Add Row',
+        onClick: () =>
+          openRowEditorModal({
+            mode: 'add',
+            sheetKey,
+            sheetTitle: title,
+            columns,
+            allRows: rows,
+            formulaColumns,
+            row: null,
+            sheetRow: null,
+            onSaved: () => onMutated?.(),
+          }),
+      })
+    : editable
+      ? el('a', {
+          href: '#settings',
+          className: 'btn btn-secondary',
+          text: 'Reconnect Google to Edit',
+        })
+      : el('span', { className: 'pill pill-mapped', text: '🔒 Read-Only Sheet' });
+
   return el(
     'section',
     { className: 'card' },
@@ -699,7 +1131,8 @@ function renderDataTableCard({ title, subtitle, columns, rows }) {
         {},
         el('h2', { className: 'card-title', text: title }),
         subtitle ? el('p', { className: 'card-subtitle', text: subtitle }) : null
-      )
+      ),
+      headerAction
     ),
     el(
       'div',
@@ -737,7 +1170,7 @@ async function renderDashboardView(root) {
     root.replaceChildren(
       renderSetupRequired(
         'Connect your Google Account',
-        'Authorize read-only access to your private K&K TCG Google Sheets workbook to view your financial dashboard.'
+        'Authorize read-only access to your private Archon Google Sheets workbook to view your financial dashboard.'
       )
     );
     return;
@@ -746,7 +1179,7 @@ async function renderDashboardView(root) {
     root.replaceChildren(
       renderSetupRequired(
         'Configure your Google Spreadsheet',
-        'Paste your Google Sheets URL in Settings to start synchronizing your K&K TCG workbook.'
+        'Paste your Google Sheets URL in Settings to start synchronizing your Archon workbook.'
       )
     );
     return;
@@ -919,6 +1352,14 @@ async function renderWorksheetView(root, sheetKey) {
         subtitle: `${data.total_rows} rows · Last synced ${formatTimestamp(data.synced_at)}`,
         columns: data.columns,
         rows: data.rows,
+        editable: data.editable,
+        sheetKey: decoded,
+        sheetRowNumbers: data.sheet_row_numbers || [],
+        formulaColumns: data.formula_columns || [],
+        onMutated: async () => {
+          await refreshStatus();
+          await renderWorksheetView(root, sheetKey);
+        },
       })
     );
 
@@ -1140,10 +1581,10 @@ async function renderSettingsView(root) {
       el(
         'div',
         {},
-        el('h2', { className: 'card-title', text: 'Google Account (Read-Only OAuth 2.0)' }),
+        el('h2', { className: 'card-title', text: 'Google Account (OAuth 2.0 · Safe Write Mode)' }),
         el('p', {
           className: 'card-subtitle',
-          text: 'Uses PKCE + state validation. Tokens are stored in your OS Keychain and never sent to the browser.',
+          text: 'Uses PKCE + state validation. Tokens are stored in your OS Keychain. Safe Write Mode lets you edit Achats, Ventes, Frais & Historique 2026 with formula locks.',
         })
       ),
       el('span', {
@@ -1173,7 +1614,10 @@ async function renderSettingsView(root) {
         'div',
         { className: 'kv-item' },
         el('span', { className: 'kv-label', text: 'Permission Scope' }),
-        el('span', { className: 'kv-val mono', text: 'spreadsheets.readonly' })
+        el('span', {
+          className: 'kv-val mono',
+          text: s?.write_enabled ? 'spreadsheets (Safe Write)' : 'spreadsheets.readonly',
+        })
       )
     ),
     el(
@@ -1367,6 +1811,8 @@ async function renderCurrentRoute() {
 
   if (routePath === 'dashboard') {
     await renderDashboardView(root);
+  } else if (routePath === 'market') {
+    await renderMarketView(root);
   } else if (routePath === 'settings') {
     await renderSettingsView(root);
   } else if (routePath === 'explorer') {
@@ -1378,8 +1824,786 @@ async function renderCurrentRoute() {
   }
 }
 
+// --- Market Prices & Historique 2026 Live Valuation ---
+const MARKET_GAMES = [
+  { id: '', label: 'All 4 Games' },
+  { id: '68', label: 'One Piece' },
+  { id: '71', label: 'Lorcana' },
+  { id: '80', label: 'DBZ Fusion World' },
+  { id: '89', label: 'Riftbound' },
+];
+
+let marketSyncPoller = null;
+
+function stopMarketPoller() {
+  if (marketSyncPoller) {
+    clearInterval(marketSyncPoller);
+    marketSyncPoller = null;
+  }
+}
+
+function openProductMatcherModal(row, onSaved) {
+  const existing = document.getElementById('matcher-dialog');
+  if (existing) existing.remove();
+
+  const searchInput = el('input', {
+    type: 'search',
+    className: 'input search-input',
+    value: row.item_name,
+    placeholder: 'Search English card or sealed product name…',
+  });
+
+  const gameSelect = el(
+    'select',
+    { className: 'select' },
+    ...MARKET_GAMES.map((g) => el('option', { value: g.id, text: g.label }))
+  );
+
+  const resultsBox = el('div', { style: 'margin-top:14px;' });
+
+  async function runSearch() {
+    const q = searchInput.value.trim();
+    if (q.length < 2) {
+      resultsBox.replaceChildren(
+        el('p', { className: 'card-subtitle', text: 'Type at least 2 characters to search.' })
+      );
+      return;
+    }
+    resultsBox.replaceChildren(el('p', { className: 'card-subtitle', text: 'Searching catalog…' }));
+    try {
+      const params = new URLSearchParams({ q, limit: '20' });
+      if (gameSelect.value) params.set('category_id', gameSelect.value);
+      const items = await apiFetch(`/api/market/search?${params.toString()}`);
+      if (items.length === 0) {
+        resultsBox.replaceChildren(
+          el('p', {
+            className: 'card-subtitle',
+            text: 'No matches found. Try shorter keywords (e.g. card name or set code like OP-09) or sync the catalog first.',
+          })
+        );
+        return;
+      }
+      const list = el('div', { className: 'section-stack' });
+      for (const p of items) {
+        list.appendChild(
+          el(
+            'div',
+            { className: 'search-result-card' },
+            p.image_url
+              ? el('img', { src: p.image_url, alt: p.name, className: 'product-thumb', loading: 'lazy' })
+              : null,
+            el(
+              'div',
+              { className: 'product-info', style: 'flex:1;' },
+              el('span', { className: 'product-title', text: p.name }),
+              el('span', {
+                className: 'product-sub',
+                text: `${p.game_name} · ${p.group_name} · ${p.sub_type}`,
+              })
+            ),
+            el(
+              'div',
+              { className: 'search-result-price' },
+              p.market_price_eur_formatted
+                ? el('div', {
+                    className: 'price-eur price-hover',
+                    tabindex: '0',
+                    title: p.tcgcsv_price_eur_formatted
+                      ? `TCGCSV price: ${p.tcgcsv_price_eur_formatted}`
+                      : undefined,
+                    dataset: {
+                      tooltip: p.tcgcsv_price_eur_formatted
+                        ? `TCGCSV: ${p.tcgcsv_price_eur_formatted}`
+                        : '',
+                    },
+                    text: p.market_price_eur_formatted,
+                  })
+                : el('div', { className: 'price-eur', text: 'N/A' }),
+              el('div', { className: 'price-usd', text: 'Cardmarket adj. (-20%)' })
+            ),
+            el('button', {
+              type: 'button',
+              className: 'btn btn-primary',
+              text: 'Select',
+              onClick: async () => {
+                await apiFetch('/api/market/link', {
+                  method: 'POST',
+                  body: {
+                    item_key: row.item_key,
+                    item_label: row.item_name,
+                    product_id: p.product_id,
+                  },
+                });
+                dialog.close();
+                onSaved();
+              },
+            })
+          )
+        );
+      }
+      resultsBox.replaceChildren(list);
+    } catch (err) {
+      resultsBox.replaceChildren(el('p', { className: 'card-subtitle', text: err.message }));
+    }
+  }
+
+  const searchBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-primary',
+    text: 'Search',
+    onClick: runSearch,
+  });
+
+  const unlinkBtn =
+    row.match_type === 'linked'
+      ? el('button', {
+          type: 'button',
+          className: 'btn btn-danger',
+          text: 'Clear Link',
+          onClick: async () => {
+            await apiFetch('/api/market/link', {
+              method: 'POST',
+              body: { item_key: row.item_key, item_label: row.item_name, product_id: null },
+            });
+            dialog.close();
+            onSaved();
+          },
+        })
+      : null;
+
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      runSearch();
+    }
+  });
+  gameSelect.addEventListener('change', runSearch);
+
+  const dialog = el(
+    'dialog',
+    { id: 'matcher-dialog', className: 'matcher-dialog' },
+    el(
+      'div',
+      { className: 'dialog-header' },
+      el(
+        'div',
+        {},
+        el('h3', { className: 'card-title', text: 'Match Stock Item to Online Price' }),
+        el('p', { className: 'card-subtitle', text: `Sheet item: "${row.item_name}"` })
+      ),
+      el('button', {
+        type: 'button',
+        className: 'icon-btn',
+        'aria-label': 'Close',
+        text: '✕',
+        onClick: () => dialog.close(),
+      })
+    ),
+    el(
+      'div',
+      { className: 'dialog-body' },
+      el('div', { className: 'toolbar-controls' }, searchInput, gameSelect, searchBtn, unlinkBtn),
+      resultsBox
+    )
+  );
+
+  dialog.addEventListener('click', (e) => {
+    if (e.target === dialog) dialog.close();
+  });
+
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  runSearch();
+}
+
+async function renderMarketView(root) {
+  stopMarketPoller();
+  document.getElementById('page-title').textContent = 'Market Prices (EUR)';
+  root.replaceChildren(el('div', { className: 'card', text: 'Loading market price status…' }));
+
+  try {
+    const marketStatus = await apiFetch('/api/market/status');
+    const stack = el('div', { className: 'section-stack' });
+
+    // 1. Catalog Sync & FX Status Card
+    const syncBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-primary',
+      disabled: marketStatus.is_syncing,
+      text: marketStatus.is_syncing ? 'Syncing Prices…' : 'Sync Online Prices (All 4 Games)',
+      onClick: async () => {
+        syncBtn.disabled = true;
+        await apiFetch('/api/market/sync', { method: 'POST', body: {} });
+        await renderMarketView(root);
+      },
+    });
+
+    const gameGrid = el(
+      'div',
+      { className: 'game-pills-grid' },
+      ...marketStatus.games.map((g) =>
+        el(
+          'div',
+          { className: 'game-stat-card' },
+          el('span', { className: 'game-stat-name', text: g.game_name }),
+          el('span', {
+            className: 'game-stat-meta',
+            text: `${g.product_count.toLocaleString()} cards & sealed items`,
+          }),
+          el('span', {
+            className: 'game-stat-meta',
+            text: g.synced_at ? `Updated ${formatTimestamp(g.synced_at)}` : 'Not synced yet',
+          })
+        )
+      )
+    );
+
+    stack.appendChild(
+      el(
+        'section',
+        { className: 'card' },
+        el(
+          'div',
+          { className: 'card-header' },
+          el(
+            'div',
+            {},
+            el('h2', { className: 'card-title', text: 'Online TCG Market Catalog (Cardmarket -20% Adj. in EUR)' }),
+            el('p', {
+              className: 'card-subtitle',
+              text: `Source: TCGCSV adjusted -20% for Cardmarket EU (hover any price to see raw TCGCSV EUR) · FX: 1 USD = ${marketStatus.usd_to_eur.toFixed(4)} € (${marketStatus.fx_source})`,
+            })
+          ),
+          syncBtn
+        ),
+        marketStatus.progress_message
+          ? el(
+              'div',
+              { className: 'banner banner-info', style: 'margin:0 0 14px 0;' },
+              el('span', { text: marketStatus.progress_message })
+            )
+          : null,
+        marketStatus.last_error
+          ? el(
+              'div',
+              { className: 'banner banner-error', style: 'margin:0 0 14px 0;' },
+              el('span', { text: `Last catalog sync error: ${marketStatus.last_error}` })
+            )
+          : null,
+        gameGrid
+      )
+    );
+
+    // Poll while catalog sync is running
+    if (marketStatus.is_syncing) {
+      marketSyncPoller = setInterval(async () => {
+        if (state.currentRoute !== 'market') {
+          stopMarketPoller();
+          return;
+        }
+        await renderMarketView(root);
+      }, 2500);
+    }
+
+    // 2. Quick Online Price Lookup Card
+    const quickInput = el('input', {
+      type: 'search',
+      className: 'input search-input',
+      placeholder: 'Quick check any card or sealed box (e.g. Nami, Elsa, OP-09, Son Goku)…',
+    });
+    const quickGame = el(
+      'select',
+      { className: 'select' },
+      ...MARKET_GAMES.map((g) => el('option', { value: g.id, text: g.label }))
+    );
+    const quickResults = el('div');
+
+    async function doQuickSearch() {
+      const q = quickInput.value.trim();
+      if (q.length < 2) {
+        quickResults.replaceChildren();
+        return;
+      }
+      quickResults.replaceChildren(el('p', { className: 'card-subtitle', text: 'Searching…' }));
+      try {
+        const params = new URLSearchParams({ q, limit: '12' });
+        if (quickGame.value) params.set('category_id', quickGame.value);
+        const items = await apiFetch(`/api/market/search?${params.toString()}`);
+        if (items.length === 0) {
+          quickResults.replaceChildren(
+            el('p', { className: 'card-subtitle', text: 'No matching cards or sealed items found.' })
+          );
+          return;
+        }
+        quickResults.replaceChildren(
+          el(
+            'div',
+            { className: 'search-results-grid' },
+            ...items.map((p) =>
+              el(
+                'div',
+                { className: 'search-result-card' },
+                p.image_url
+                  ? el('img', { src: p.image_url, alt: p.name, className: 'product-thumb', loading: 'lazy' })
+                  : null,
+                el(
+                  'div',
+                  { className: 'product-info', style: 'flex:1;' },
+                  p.product_url
+                    ? el('a', {
+                        href: p.product_url,
+                        target: '_blank',
+                        rel: 'noopener noreferrer',
+                        className: 'product-title',
+                        text: p.name,
+                      })
+                    : el('span', { className: 'product-title', text: p.name }),
+                  el('span', {
+                    className: 'product-sub',
+                    text: `${p.game_name} · ${p.group_name} (${p.sub_type})`,
+                  })
+                ),
+                el(
+                  'div',
+                  { className: 'search-result-price' },
+                  p.market_price_eur_formatted
+                    ? el('div', {
+                        className: 'price-eur price-hover',
+                        tabindex: '0',
+                        title: p.tcgcsv_price_eur_formatted
+                          ? `TCGCSV price: ${p.tcgcsv_price_eur_formatted}`
+                          : undefined,
+                        dataset: {
+                          tooltip: p.tcgcsv_price_eur_formatted
+                            ? `TCGCSV: ${p.tcgcsv_price_eur_formatted}`
+                            : '',
+                        },
+                        text: p.market_price_eur_formatted,
+                      })
+                    : el('div', { className: 'price-eur', text: 'N/A' }),
+                  el('div', { className: 'price-usd', text: 'Est. EU (-20%)' })
+                )
+              )
+            )
+          )
+        );
+      } catch (err) {
+        quickResults.replaceChildren(el('p', { className: 'card-subtitle', text: err.message }));
+      }
+    }
+
+    quickInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        doQuickSearch();
+      }
+    });
+
+    stack.appendChild(
+      el(
+        'section',
+        { className: 'card' },
+        el(
+          'div',
+          { className: 'card-header' },
+          el(
+            'div',
+            {},
+            el('h2', { className: 'card-title', text: 'Quick Price Lookup' }),
+            el('p', {
+              className: 'card-subtitle',
+              text: 'Check live EUR market prices for singles & sealed products across One Piece, Lorcana, DBZ Fusion World & Riftbound.',
+            })
+          )
+        ),
+        el(
+          'div',
+          { className: 'toolbar-controls' },
+          quickInput,
+          quickGame,
+          el('button', {
+            type: 'button',
+            className: 'btn btn-secondary',
+            text: 'Check Price',
+            onClick: doQuickSearch,
+          })
+        ),
+        quickResults
+      )
+    );
+
+    // 3. Historique 2026 Stock Valuation
+    if (state.status?.authenticated && state.status?.spreadsheet_configured) {
+      try {
+        const val = await apiFetch('/api/market/valuation');
+
+        const pnlTone =
+          val.unrealized_pnl_eur > 0
+            ? 'positive'
+            : val.unrealized_pnl_eur < 0
+              ? 'negative'
+              : 'neutral';
+
+        stack.appendChild(
+          el(
+            'div',
+            { className: 'kpi-grid' },
+            el(
+              'div',
+              { className: 'kpi-card tone-accent' },
+              el('span', { className: 'kpi-label', text: 'Est. In-Stock Market Value' }),
+              el('span', { className: 'kpi-value', text: val.total_market_value_formatted }),
+              el('span', {
+                className: 'kpi-source',
+                text: `${val.matched_in_stock_rows} / ${val.in_stock_rows} in-stock items matched`,
+              })
+            ),
+            el(
+              'div',
+              { className: 'kpi-card tone-neutral' },
+              el('span', { className: 'kpi-label', text: 'Matched Stock Cost Basis' }),
+              el('span', { className: 'kpi-value', text: val.matched_cost_basis_formatted }),
+              el('span', { className: 'kpi-source', text: `From ${val.source_sheet} (Prix Réel)` })
+            ),
+            el(
+              'div',
+              { className: `kpi-card tone-${pnlTone}` },
+              el('span', { className: 'kpi-label', text: 'Est. Unrealized P&L' }),
+              el('span', { className: 'kpi-value', text: val.unrealized_pnl_formatted }),
+              el('span', { className: 'kpi-source', text: 'Market Value − Cost Basis' })
+            )
+          )
+        );
+
+        const inStockCheckbox = el('input', { type: 'checkbox', checked: true });
+        const filterInput = el('input', {
+          type: 'search',
+          className: 'input search-input',
+          placeholder: 'Filter Historique 2026 items…',
+        });
+        const countSpan = el('span', { className: 'row-count' });
+        const tbody = el('tbody');
+
+        const trEntries = val.rows.map((row) => {
+          const mp = row.matched_product;
+          const matchCell = mp
+            ? el(
+                'div',
+                { className: 'product-cell' },
+                mp.image_url
+                  ? el('img', { src: mp.image_url, alt: mp.name, className: 'product-thumb', loading: 'lazy' })
+                  : null,
+                el(
+                  'div',
+                  { className: 'product-info' },
+                  el('span', { className: 'product-title', text: mp.name }),
+                  el('span', {
+                    className: 'product-sub',
+                    text: `${mp.game_name} · ${mp.group_name}`,
+                  }),
+                  el('span', {
+                    className: `pill ${row.match_type === 'linked' ? 'pill-found' : 'pill-mapped'}`,
+                    style: 'align-self:flex-start; margin-top:2px;',
+                    text:
+                      row.match_type === 'linked'
+                        ? 'Linked'
+                        : `Auto (${row.match_confidence}%)`,
+                  })
+                )
+              )
+            : el('span', { className: 'pill pill-missing', text: 'Unmatched' });
+
+          const trendClass =
+            row.price_trend === 'higher'
+              ? 'num-cell val-positive'
+              : row.price_trend === 'lower'
+                ? 'num-cell val-negative'
+                : 'num-cell';
+
+          const unitPriceNode =
+            row.unit_market_eur != null && row.unit_tcgcsv_eur != null
+              ? el('span', {
+                  className: 'price-hover',
+                  tabindex: '0',
+                  title: `TCGCSV price: ${row.unit_tcgcsv_formatted}`,
+                  dataset: { tooltip: `TCGCSV: ${row.unit_tcgcsv_formatted}` },
+                  text: row.unit_market_formatted,
+                })
+              : row.unit_market_formatted;
+
+          const totalPriceNode =
+            row.total_market_eur != null && row.total_tcgcsv_eur != null
+              ? el('span', {
+                  className: 'price-hover',
+                  tabindex: '0',
+                  title: `TCGCSV total: ${row.total_tcgcsv_formatted}`,
+                  dataset: { tooltip: `TCGCSV: ${row.total_tcgcsv_formatted}` },
+                  text: row.total_market_formatted,
+                })
+              : row.total_market_formatted;
+
+          const tr = el(
+            'tr',
+            {},
+            el(
+              'td',
+              { dataset: { label: 'Item' } },
+              el('strong', { text: row.item_name }),
+              row.is_sold
+                ? el('div', {
+                    className: 'product-sub',
+                    text: row.status_note ? `Sold · ${row.status_note}` : 'Sold',
+                  })
+                : null
+            ),
+            el('td', { className: 'num-cell', dataset: { label: 'Qty' }, text: String(row.quantity) }),
+            el('td', { className: 'num-cell', dataset: { label: 'Cost' }, text: row.cost_formatted }),
+            el('td', { dataset: { label: 'Matched Product' } }, matchCell),
+            el(
+              'td',
+              {
+                className: trendClass,
+                dataset: { label: 'Unit Market (-20%)' },
+              },
+              unitPriceNode
+            ),
+            el(
+              'td',
+              {
+                className: trendClass,
+                dataset: { label: 'Total Market (-20%)' },
+              },
+              totalPriceNode
+            ),
+            el('td', {
+              className: trendClass,
+              dataset: { label: 'Est. P&L (€)' },
+              text: row.unrealized_pnl_formatted,
+            }),
+            el(
+              'td',
+              { dataset: { label: 'Action' } },
+              el('button', {
+                type: 'button',
+                className: 'btn btn-secondary',
+                text: mp ? 'Change' : 'Match',
+                onClick: () =>
+                  openProductMatcherModal(row, () => {
+                    renderMarketView(root);
+                  }),
+              })
+            )
+          );
+          tbody.appendChild(tr);
+          return { tr, row };
+        });
+
+        function applyValuationFilter() {
+          const onlyInStock = inStockCheckbox.checked;
+          const q = filterInput.value.trim().toLowerCase();
+          let visible = 0;
+          for (const { tr, row } of trEntries) {
+            const stockOk = !onlyInStock || !row.is_sold;
+            const searchOk =
+              !q ||
+              row.item_name.toLowerCase().includes(q) ||
+              (row.matched_product?.name || '').toLowerCase().includes(q);
+            const show = stockOk && searchOk;
+            tr.hidden = !show;
+            if (show) visible++;
+          }
+          countSpan.textContent = `Showing ${visible} of ${val.rows.length} rows`;
+        }
+
+        inStockCheckbox.addEventListener('change', applyValuationFilter);
+        filterInput.addEventListener('input', applyValuationFilter);
+        applyValuationFilter();
+
+        stack.appendChild(
+          el(
+            'section',
+            { className: 'card' },
+            el(
+              'div',
+              { className: 'card-header' },
+              el(
+                'div',
+                {},
+                el('h2', { className: 'card-title', text: `${val.source_sheet} — Live Stock Valuation` }),
+                el('p', {
+                  className: 'card-subtitle',
+                  text: 'Click "Match" on any item to link it to its exact card or sealed product (saved locally; Google Sheets is never modified).',
+                })
+              )
+            ),
+            el(
+              'div',
+              { className: 'table-toolbar' },
+              el(
+                'div',
+                { className: 'toolbar-controls' },
+                filterInput,
+                el('label', { className: 'checkbox-label' }, inStockCheckbox, 'In Stock Only')
+              ),
+              countSpan
+            ),
+            el(
+              'div',
+              { className: 'table-wrapper', tabindex: '0', role: 'region', 'aria-label': 'Stock valuation' },
+              el(
+                'table',
+                { className: 'data-table' },
+                el(
+                  'thead',
+                  {},
+                  el(
+                    'tr',
+                    {},
+                    el('th', { scope: 'col', text: 'Item (Inventaire)' }),
+                    el('th', { scope: 'col', text: 'Qty' }),
+                    el('th', { scope: 'col', text: 'Cost' }),
+                    el('th', { scope: 'col', text: 'Online Match' }),
+                    el('th', { scope: 'col', text: 'Unit Market (-20%)' }),
+                    el('th', { scope: 'col', text: 'Total Market (-20%)' }),
+                    el('th', { scope: 'col', text: 'Est. P&L (€)' }),
+                    el('th', { scope: 'col', text: 'Match' })
+                  )
+                ),
+                tbody
+              )
+            )
+          )
+        );
+      } catch (err) {
+        stack.appendChild(
+          el(
+            'div',
+            { className: 'card' },
+            el('h2', { className: 'card-title', text: 'Historique 2026 Valuation' }),
+            el('p', { className: 'card-subtitle', text: err.message })
+          )
+        );
+      }
+    }
+
+    root.replaceChildren(stack);
+  } catch (err) {
+    root.replaceChildren(renderSetupRequired('Market Prices Unavailable', err.message));
+  }
+}
+
 // --- Bootstrap ---
+function initBrandLogoFallback() {
+  const img = document.getElementById('brand-logo');
+  const fallback = document.getElementById('brand-fallback');
+  if (!img || !fallback) return;
+  const showFallback = () => {
+    img.hidden = true;
+    fallback.hidden = false;
+  };
+  img.addEventListener('error', showFallback);
+  if (img.complete && img.naturalWidth === 0) {
+    showFallback();
+  }
+}
+
+// --- Card Image Hover Preview (fixed overlay so tables/modals never clip it) ---
+function initCardImageZoom() {
+  const supportsPopover = typeof HTMLElement.prototype.showPopover === 'function';
+  const preview = el(
+    'div',
+    {
+      id: 'card-zoom-preview',
+      className: 'card-zoom-preview',
+      'aria-hidden': 'true',
+      popover: supportsPopover ? 'manual' : null,
+      hidden: !supportsPopover,
+    },
+    el('img', { alt: '' }),
+    el('div', { className: 'card-zoom-caption' })
+  );
+  document.body.appendChild(preview);
+
+  const previewImg = preview.querySelector('img');
+  const previewCaption = preview.querySelector('.card-zoom-caption');
+  let activeThumb = null;
+
+  function positionPreview(x, y) {
+    const gap = 16;
+    const pw = 248;
+    const ph = preview.offsetHeight || 350;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    let left = x + gap;
+    if (left + pw > vw - 12) {
+      left = Math.max(12, x - pw - gap);
+    }
+    let top = y - ph / 3;
+    if (top + ph > vh - 12) {
+      top = Math.max(12, vh - ph - 12);
+    }
+    if (top < 12) top = 12;
+
+    preview.style.left = `${left}px`;
+    preview.style.top = `${top}px`;
+  }
+
+  function showForThumb(thumb, clientX, clientY) {
+    const src = thumb.getAttribute('src');
+    if (!src) return;
+    activeThumb = thumb;
+    const hiRes = src.replace('_200w.jpg', '_400w.jpg');
+    previewImg.onerror = () => {
+      if (previewImg.src !== src) previewImg.src = src;
+    };
+    previewImg.src = hiRes;
+    previewImg.alt = thumb.alt || '';
+    previewCaption.textContent = thumb.alt || '';
+    if (supportsPopover) {
+      if (!preview.matches(':popover-open')) preview.showPopover();
+    } else {
+      preview.hidden = false;
+    }
+    positionPreview(clientX, clientY);
+    requestAnimationFrame(() => preview.classList.add('visible'));
+  }
+
+  function hidePreview() {
+    activeThumb = null;
+    preview.classList.remove('visible');
+    if (supportsPopover) {
+      if (preview.matches(':popover-open')) preview.hidePopover();
+    } else {
+      preview.hidden = true;
+    }
+  }
+
+  document.addEventListener('mouseover', (e) => {
+    const thumb = e.target.closest?.('.product-thumb');
+    if (thumb) {
+      showForThumb(thumb, e.clientX, e.clientY);
+    }
+  });
+
+  document.addEventListener('mousemove', (e) => {
+    if (activeThumb) {
+      positionPreview(e.clientX, e.clientY);
+    }
+  });
+
+  document.addEventListener('mouseout', (e) => {
+    if (activeThumb && e.target.closest?.('.product-thumb') === activeThumb) {
+      hidePreview();
+    }
+  });
+
+  document.addEventListener('scroll', hidePreview, true);
+}
+
 async function init() {
+  initBrandLogoFallback();
+  initCardImageZoom();
   initTheme();
   initSidebarDrawer();
   document.getElementById('refresh-btn')?.addEventListener('click', triggerManualRefresh);

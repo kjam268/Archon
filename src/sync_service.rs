@@ -210,6 +210,122 @@ impl SyncService {
         Ok(())
     }
 
+    /// Safely appends a new row to an editable worksheet, then immediately refreshes the cache.
+    pub async fn append_worksheet_row(
+        &self,
+        sheet_title: &str,
+        values: &[String],
+    ) -> Result<WorkbookSnapshot, AppError> {
+        if !self.auth.has_write_scope() {
+            return Err(AppError::WriteScopeRequired);
+        }
+        let cfg = self.get_config().await?;
+        let spreadsheet_id = cfg
+            .spreadsheet_id
+            .ok_or(AppError::SpreadsheetNotConfigured)?;
+
+        let access_token = self.auth.get_valid_access_token().await?;
+        self.sheets
+            .append_row(&access_token, &spreadsheet_id, sheet_title, values)
+            .await?;
+
+        info!(sheet = %sheet_title, "Appended new row to Google Sheet");
+        self.sync_now().await
+    }
+
+    /// Safely updates non-formula cells in a specific 1-based Google Sheets row:
+    /// 1. Verifies write scope.
+    /// 2. Fetches live row values and formula flags from Google Sheets.
+    /// 3. Performs optimistic conflict detection against `expected_values`.
+    /// 4. Skips any cell containing a formula (`=...`) so formulas are never overwritten.
+    /// 5. Immediately refreshes the cache so recalculated values appear in Archon.
+    pub async fn update_worksheet_row(
+        &self,
+        sheet_title: &str,
+        sheet_row: usize,
+        updates: &std::collections::HashMap<usize, String>,
+        expected_values: Option<&[String]>,
+    ) -> Result<WorkbookSnapshot, AppError> {
+        if sheet_row < 2 {
+            return Err(AppError::InvalidInput(
+                "Header row cannot be edited.".to_string(),
+            ));
+        }
+        if !self.auth.has_write_scope() {
+            return Err(AppError::WriteScopeRequired);
+        }
+
+        let cfg = self.get_config().await?;
+        let spreadsheet_id = cfg
+            .spreadsheet_id
+            .ok_or(AppError::SpreadsheetNotConfigured)?;
+
+        let access_token = self.auth.get_valid_access_token().await?;
+        let (live_values, live_formulas) = self
+            .sheets
+            .fetch_single_row_state(&access_token, &spreadsheet_id, sheet_title, sheet_row)
+            .await?;
+
+        // Optimistic conflict check: ensure non-formula cells still match what the user saw
+        if let Some(expected) = expected_values {
+            for (col_idx, exp_val) in expected.iter().enumerate() {
+                let is_formula = live_formulas.get(col_idx).copied().unwrap_or(false);
+                if is_formula {
+                    continue;
+                }
+                let live_val = live_values.get(col_idx).map(String::as_str).unwrap_or("");
+                if live_val.trim() != exp_val.trim() {
+                    return Err(AppError::RowConflict(sheet_row));
+                }
+            }
+        }
+
+        // Build safe cell updates, strictly excluding any cell that contains a formula
+        let mut safe_updates: Vec<(usize, String)> = Vec::new();
+        for (&col_idx, new_val) in updates {
+            let is_formula = live_formulas.get(col_idx).copied().unwrap_or(false);
+            if is_formula {
+                warn!(
+                    sheet = %sheet_title,
+                    row = sheet_row,
+                    col = col_idx,
+                    "Skipped updating formula cell to protect workbook calculations"
+                );
+                continue;
+            }
+            // Reject attempts to inject formulas starting with '=' through the UI
+            if new_val.trim_start().starts_with('=') {
+                return Err(AppError::InvalidInput(
+                    "Writing formulas ('=...') from Archon is disabled for safety. Edit formulas directly in Google Sheets."
+                        .to_string(),
+                ));
+            }
+            safe_updates.push((col_idx, new_val.clone()));
+        }
+
+        if safe_updates.is_empty() {
+            return self.sync_now().await;
+        }
+
+        self.sheets
+            .update_cells_in_row(
+                &access_token,
+                &spreadsheet_id,
+                sheet_title,
+                sheet_row,
+                &safe_updates,
+            )
+            .await?;
+
+        info!(
+            sheet = %sheet_title,
+            row = sheet_row,
+            cells = safe_updates.len(),
+            "Updated non-formula cells in Google Sheet"
+        );
+        self.sync_now().await
+    }
+
     /// Spawns the background auto-refresh task.
     /// Dynamically checks the configured refresh interval so changes take effect without restart.
     pub fn spawn_auto_sync(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {

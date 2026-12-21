@@ -50,6 +50,10 @@ pub struct SaveMappingRequest {
     pub worksheet_mapping: HashMap<String, String>,
 }
 
+/// Worksheets allowed for Safe Write Mode (input sheets).
+/// Calculated/summary sheets (Bilan, Mensuel, Rendement, Réglages) remain strictly read-only.
+pub const EDITABLE_WORKSHEET_KEYS: &[&str] = &["achats", "ventes", "frais", "historique_2026"];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectionStatus {
     pub authenticated: bool,
@@ -61,6 +65,8 @@ pub struct ConnectionStatus {
     pub spreadsheet_title: Option<String>,
     pub refresh_interval_secs: u64,
     pub read_only_enforced: bool,
+    #[serde(default)]
+    pub write_enabled: bool,
     pub sync: SyncStatus,
 }
 
@@ -89,6 +95,8 @@ pub enum CellValue {
 pub struct CellData {
     pub raw: CellValue,
     pub formatted: String,
+    #[serde(default)]
+    pub is_formula: bool,
 }
 
 impl CellData {
@@ -96,6 +104,7 @@ impl CellData {
         Self {
             raw: CellValue::Empty,
             formatted: String::new(),
+            is_formula: false,
         }
     }
 
@@ -144,6 +153,9 @@ pub struct ParsedWorksheet {
     pub header_row_index: Option<usize>,
     pub columns: Vec<ColumnMeta>,
     pub rows: Vec<Vec<CellData>>,
+    /// Exact 1-based Google Sheets row number for each row in `rows`.
+    #[serde(default)]
+    pub sheet_row_numbers: Vec<usize>,
     /// Key-value summary pairs extracted from sheets formatted as label/value tables (like Bilan or Réglages).
     pub key_values: Vec<KeyValueItem>,
     pub total_non_empty_rows: usize,
@@ -245,11 +257,28 @@ pub struct WorksheetDataResponse {
     pub resolved_title: String,
     pub synced_at: DateTime<Utc>,
     pub is_stale: bool,
+    pub editable: bool,
     pub columns: Vec<ColumnMeta>,
     pub rows: Vec<Vec<CellData>>,
+    pub sheet_row_numbers: Vec<usize>,
+    pub formula_columns: Vec<usize>,
     pub key_values: Vec<KeyValueItem>,
     pub charts: Vec<ChartSeries>,
     pub total_rows: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AppendRowRequest {
+    /// Values aligned with `columns` order (formula columns are left blank automatically).
+    pub values: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateRowRequest {
+    /// Map of 0-based column index -> new value string.
+    pub updates: HashMap<usize, String>,
+    /// Previous formatted values for optimistic conflict detection.
+    pub expected_values: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

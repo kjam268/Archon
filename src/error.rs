@@ -54,6 +54,15 @@ pub enum AppError {
     #[error("Unexpected spreadsheet structure: {0}")]
     UnexpectedStructure(String),
 
+    #[error("This worksheet ('{0}') is read-only to protect its formulas. Only Achats, Ventes, Frais, and Historique 2026 can be edited.")]
+    WorksheetReadOnly(String),
+
+    #[error("Your Google session is still read-only. Go to Settings, click Disconnect, and reconnect your Google account to grant edit permission.")]
+    WriteScopeRequired,
+
+    #[error("Conflict: row {0} was modified in Google Sheets since your last sync. Click Refresh and try again.")]
+    RowConflict(usize),
+
     #[error("Invalid configuration value: {0}")]
     InvalidInput(String),
 
@@ -85,6 +94,9 @@ impl AppError {
             AppError::SpreadsheetNotFound => "SPREADSHEET_NOT_FOUND",
             AppError::GoogleRateLimited => "GOOGLE_RATE_LIMITED",
             AppError::WorksheetNotFound(_) => "WORKSHEET_NOT_FOUND",
+            AppError::WorksheetReadOnly(_) => "WORKSHEET_READ_ONLY",
+            AppError::WriteScopeRequired => "WRITE_SCOPE_REQUIRED",
+            AppError::RowConflict(_) => "ROW_CONFLICT",
             AppError::GoogleApiError(_) => "GOOGLE_API_ERROR",
             AppError::NetworkError(_) => "NETWORK_ERROR",
             AppError::UnexpectedStructure(_) => "UNEXPECTED_STRUCTURE",
@@ -103,7 +115,10 @@ impl AppError {
             AppError::NotAuthenticated | AppError::TokenRefreshFailed(_) => {
                 StatusCode::UNAUTHORIZED
             }
-            AppError::GooglePermissionDenied => StatusCode::FORBIDDEN,
+            AppError::GooglePermissionDenied
+            | AppError::WorksheetReadOnly(_)
+            | AppError::WriteScopeRequired => StatusCode::FORBIDDEN,
+            AppError::RowConflict(_) => StatusCode::CONFLICT,
             AppError::SpreadsheetNotFound | AppError::WorksheetNotFound(_) => StatusCode::NOT_FOUND,
             AppError::SpreadsheetNotConfigured => StatusCode::PRECONDITION_REQUIRED,
             AppError::GoogleRateLimited => StatusCode::TOO_MANY_REQUESTS,

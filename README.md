@@ -1,4 +1,4 @@
-# K&K TCG — Read-Only Google Sheets Financial Dashboard
+# Archon — Read-Only Google Sheets Financial Dashboard
 
 A secure, modern, **strictly read-only** financial dashboard built in Rust (Axum + Tokio + SQLx/SQLite) that uses your private Google Sheets workbook as the single source of truth.
 
@@ -62,7 +62,7 @@ cargo check
 ### 5. Configure OAuth Consent Screen & Create OAuth Credentials
 
 1. In Google Cloud Console, go to **APIs & Services → OAuth consent screen** (or **Google Auth Platform → Branding / Audience**).
-2. Choose **External** (unless you use Google Workspace Internal), enter an app name (e.g., `K&K TCG Dashboard`) and your email address.
+2. Choose **External** (unless you use Google Workspace Internal), enter an app name (e.g., `Archon`) and your email address.
 3. Under **Test users**, add the Google email address(es) that have permission to view your K&K TCG Google Sheet.
    - *Note:* Keeping the app in **Testing** mode is ideal for a private personal/team dashboard—only listed test users can sign in.
 4. Go to **APIs & Services → Credentials → Create Credentials → OAuth client ID**.
@@ -107,7 +107,7 @@ cargo run
 When you see:
 
 ```text
-K&K TCG Read-Only Google Sheets Dashboard listening on http://127.0.0.1:3000
+Archon Read-Only Google Sheets Dashboard listening on http://127.0.0.1:3000
 ```
 
 Open your browser and go to:

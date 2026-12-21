@@ -2,7 +2,7 @@
 name = "kk-tcg-dashboard"
 version = "0.1.0"
 edition = "2021"
-description = "K&K TCG - Strictly read-only Google Sheets financial dashboard in Rust"
+description = "Archon - Strictly read-only Google Sheets financial dashboard in Rust"
 
 [dependencies]
 axum = { version = "0.8", features = ["macros"] }

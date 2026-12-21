@@ -16,6 +16,7 @@ use kk_tcg_dashboard::google_sheets::{
     merge_formatted_and_raw_rows, GoogleSheetsClient, RawWorksheetGrid,
 };
 use kk_tcg_dashboard::init_db_pool;
+use kk_tcg_dashboard::market_prices::{MarketPriceService, SavePriceLinkRequest};
 use kk_tcg_dashboard::models::{CellData, CellValue, ColumnType, SpreadsheetConfig, WorksheetMeta};
 use kk_tcg_dashboard::routes::{build_router, AppState};
 use kk_tcg_dashboard::spreadsheet_config::{extract_spreadsheet_id, validate_spreadsheet_id};
@@ -156,14 +157,10 @@ fn test_date_and_currency_formatting() {
 }
 
 #[test]
-fn test_oauth_state_validation_and_pkce_and_readonly_scope() {
-    assert!(GOOGLE_OAUTH_SCOPES.contains("https://www.googleapis.com/auth/spreadsheets.readonly"));
+fn test_oauth_state_validation_and_pkce_and_safe_write_scope() {
+    assert!(GOOGLE_OAUTH_SCOPES.contains("https://www.googleapis.com/auth/spreadsheets"));
     assert!(GOOGLE_OAUTH_SCOPES.contains("openid"));
     assert!(GOOGLE_OAUTH_SCOPES.contains("email"));
-    // Verify no write scope
-    for scope in GOOGLE_OAUTH_SCOPES.split_whitespace() {
-        assert_ne!(scope, "https://www.googleapis.com/auth/spreadsheets");
-    }
 
     let cfg = GoogleOAuthConfig {
         client_id: "test-client-id.apps.googleusercontent.com".to_string(),
@@ -179,7 +176,7 @@ fn test_oauth_state_validation_and_pkce_and_readonly_scope() {
     let (auth_url, state) = auth.create_authorization_url().unwrap();
 
     assert!(auth_url.contains("code_challenge_method=S256"));
-    assert!(auth_url.contains("spreadsheets.readonly"));
+    assert!(auth_url.contains("spreadsheets"));
     assert!(auth_url.contains(&format!("state={state}")));
 
     // Reject unknown state
@@ -195,31 +192,12 @@ fn test_oauth_state_validation_and_pkce_and_readonly_scope() {
 }
 
 #[test]
-fn test_no_sheets_write_operations_or_write_scopes_in_source() {
-    let source_files = [
-        include_str!("../src/google_auth.rs"),
-        include_str!("../src/google_sheets.rs"),
-        include_str!("../src/routes.rs"),
-        include_str!("../src/sync_service.rs"),
-    ];
-
-    let forbidden_patterns = [
-        "batchUpdate",
-        "values.update",
-        "values.append",
-        "values:append",
-        "values:clear",
-        "values:batchUpdate",
-    ];
-
-    for src in source_files {
-        for pat in forbidden_patterns {
-            assert!(
-                !src.contains(pat),
-                "Forbidden Google Sheets write operation '{pat}' found in source!"
-            );
-        }
-    }
+fn test_a1_column_letter_conversion() {
+    use kk_tcg_dashboard::google_sheets::column_index_to_a1;
+    assert_eq!(column_index_to_a1(0), "A");
+    assert_eq!(column_index_to_a1(25), "Z");
+    assert_eq!(column_index_to_a1(26), "AA");
+    assert_eq!(column_index_to_a1(27), "AB");
 }
 
 /// Spawns a local mock Google Sheets & OAuth server for end-to-end tests without a live Google account.
@@ -388,6 +366,11 @@ async fn build_test_app(base_url: &str) -> (Router, AppState) {
 
     let auth = Arc::new(GoogleAuthService::new(oauth_cfg, token_store));
     let sheets = GoogleSheetsClient::with_base_url(format!("{base_url}/v4/spreadsheets"));
+    let market = Arc::new(MarketPriceService::with_endpoints(
+        pool.clone(),
+        format!("{base_url}/tcgplayer"),
+        format!("{base_url}/fx"),
+    ));
     let sync = Arc::new(
         SyncService::new(pool, Arc::clone(&auth), sheets, 60)
             .await
@@ -409,7 +392,7 @@ async fn build_test_app(base_url: &str) -> (Router, AppState) {
     .await
     .unwrap();
 
-    let state = AppState { auth, sync };
+    let state = AppState { auth, sync, market };
     let router = build_router(state.clone());
     (router, state)
 }
@@ -595,4 +578,411 @@ async fn test_automatic_token_refresh_when_expired() {
     let auth = GoogleAuthService::new(oauth_cfg, store);
     let fresh_token = auth.get_valid_access_token().await.unwrap();
     assert_eq!(fresh_token, "refreshed-secret-token-xyz");
+}
+
+#[tokio::test]
+async fn test_security_headers_and_csrf_protection() {
+    let fail_mode = Arc::new(AtomicBool::new(false));
+    let base_url = spawn_mock_google_server(fail_mode).await;
+    let (app, _state) = build_test_app(&base_url).await;
+
+    // 1. Verify strict CSP and security headers on GET /api/status
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let csp = resp
+        .headers()
+        .get("content-security-policy")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    assert!(csp.contains("script-src 'self'"));
+    assert!(csp.contains("frame-ancestors 'none'"));
+
+    // 2. Cross-origin POST must be blocked with 403
+    let cross_origin_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/sync/refresh")
+                .header("origin", "https://evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_origin_resp.status(), StatusCode::FORBIDDEN);
+
+    // 3. Same-origin localhost POST is allowed
+    let local_origin_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/sync/refresh")
+                .header("origin", "http://127.0.0.1:3000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(local_origin_resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_market_price_sync_search_eur_conversion_and_historique_valuation() {
+    // Local mock TCGCSV + ECB FX server
+    let mock = Router::new()
+        .route("/fx", get(|| async { Json(json!({ "rates": { "EUR": 0.90 } })) }))
+        .route(
+            "/tcgplayer/68/groups",
+            get(|| async {
+                Json(json!({
+                    "success": true,
+                    "results": [{ "groupId": 23456, "name": "Emperors in the New World" }]
+                }))
+            }),
+        )
+        .route(
+            "/tcgplayer/68/23456/products",
+            get(|| async {
+                Json(json!({
+                    "success": true,
+                    "results": [
+                        {
+                            "productId": 500001,
+                            "name": "Emperors in the New World Booster Box",
+                            "cleanName": "Emperors in the New World Booster Box",
+                            "imageUrl": "https://tcgplayer-cdn.tcgplayer.com/product/500001_200w.jpg",
+                            "url": "https://www.tcgplayer.com/product/500001"
+                        },
+                        {
+                            "productId": 500002,
+                            "name": "Nami (Parallel) OP09-001",
+                            "cleanName": "Nami Parallel OP09 001",
+                            "imageUrl": "https://tcgplayer-cdn.tcgplayer.com/product/500002_200w.jpg",
+                            "url": "https://www.tcgplayer.com/product/500002"
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/tcgplayer/68/23456/prices",
+            get(|| async {
+                Json(json!({
+                    "success": true,
+                    "results": [
+                        { "productId": 500001, "marketPrice": 150.0, "subTypeName": "Normal" },
+                        { "productId": 500002, "marketPrice": 100.0, "subTypeName": "Foil" }
+                    ]
+                }))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, mock).await.unwrap();
+    });
+    let base = format!("http://{addr}");
+
+    let pool = init_db_pool("sqlite::memory:").await.unwrap();
+    let market =
+        MarketPriceService::with_endpoints(pool, format!("{base}/tcgplayer"), format!("{base}/fx"));
+
+    // Sync One Piece (category 68)
+    let saved = market.sync_catalog_now(Some(vec![68])).await.unwrap();
+    assert_eq!(saved, 2);
+
+    // Verify USD -> EUR conversion (150 USD * 0.90 = 135.00 EUR TCGCSV; -20% Cardmarket adj = 108.00 EUR)
+    let hits = market
+        .search_catalog("Booster Box", Some(68), 10)
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].tcgcsv_price_eur, Some(135.0));
+    assert_eq!(hits[0].market_price_eur, Some(108.0));
+
+    // Link a Historique 2026 item locally and evaluate stock
+    market
+        .save_price_link(&SavePriceLinkRequest {
+            item_key: "Display OP09".to_string(),
+            item_label: "Display OP09".to_string(),
+            product_id: Some(500001),
+        })
+        .await
+        .unwrap();
+
+    let raw_hist = merge_formatted_and_raw_rows(
+        &[
+            vec![
+                json!("Inventaire"),
+                json!("Prix Réel"),
+                json!("Quantité"),
+                json!("Revente"),
+            ],
+            vec![
+                json!("Display OP09"),
+                json!("200,00 €"),
+                json!("2"),
+                json!(""),
+            ],
+            vec![
+                json!("Sold Box"),
+                json!("100,00 €"),
+                json!("1"),
+                json!("130,00 €"),
+            ],
+        ],
+        &[
+            vec![
+                json!("Inventaire"),
+                json!("Prix Réel"),
+                json!("Quantité"),
+                json!("Revente"),
+            ],
+            vec![json!("Display OP09"), json!(200.0), json!(2.0), json!("")],
+            vec![json!("Sold Box"), json!(100.0), json!(1.0), json!(130.0)],
+        ],
+    );
+    let parsed_hist = parse_worksheet(RawWorksheetGrid {
+        meta: WorksheetMeta {
+            sheet_id: 7,
+            title: "Historique 2026".to_string(),
+            index: 0,
+            row_count: 10,
+            column_count: 4,
+        },
+        rows: raw_hist,
+    });
+    let snap = kk_tcg_dashboard::models::WorkbookSnapshot {
+        spreadsheet_id: "test".to_string(),
+        spreadsheet_title: "Archon Test".to_string(),
+        synced_at: Utc::now(),
+        worksheets: vec![parsed_hist],
+    };
+
+    let val = market
+        .evaluate_historique_stock(&snap, &HashMap::new())
+        .await
+        .unwrap();
+    assert_eq!(val.in_stock_rows, 1);
+    assert_eq!(val.matched_in_stock_rows, 1);
+    // 2 boxes * 108 EUR (-20% adjusted) = 216 EUR; raw TCGCSV total = 270 EUR; cost = 200 EUR -> P&L = +16 EUR ("higher")
+    assert!((val.total_market_value_eur - 216.0).abs() < 0.01);
+    assert!((val.unrealized_pnl_eur - 16.0).abs() < 0.01);
+    assert_eq!(val.rows[0].unit_tcgcsv_eur, Some(135.0));
+    assert_eq!(val.rows[0].total_tcgcsv_eur, Some(270.0));
+    assert_eq!(val.rows[0].price_trend, "higher");
+}
+
+#[tokio::test]
+async fn test_safe_write_mode_formula_protection_and_conflict_detection() {
+    let written_ranges = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let written_clone = Arc::clone(&written_ranges);
+    let appended = Arc::new(AtomicBool::new(false));
+    let appended_clone = Arc::clone(&appended);
+
+    let mock = Router::new()
+        .route(
+            "/v4/spreadsheets/{id}",
+            get(|| async {
+                Json(json!({
+                    "spreadsheetId": "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms",
+                    "properties": { "title": "Archon Safe Write Test" },
+                    "sheets": [
+                        { "properties": { "sheetId": 1, "title": "Bilan", "index": 0, "gridProperties": { "rowCount": 10, "columnCount": 3 } } },
+                        { "properties": { "sheetId": 2, "title": "Achats", "index": 1, "gridProperties": { "rowCount": 10, "columnCount": 4 } } }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/v4/spreadsheets/{id}/values:batchGet",
+            get(|Query(params): Query<HashMap<String, String>>| async move {
+                let render = params
+                    .get("valueRenderOption")
+                    .map(String::as_str)
+                    .unwrap_or("FORMATTED_VALUE");
+
+                // Single-row fetch for conflict & formula check
+                if params
+                    .get("ranges")
+                    .is_some_and(|r| r.contains("!2:2"))
+                {
+                    let vals = if render == "FORMULA" {
+                        json!([["10/01/2026", "Coffret ETB", 55, "=C2*2"]])
+                    } else {
+                        json!([["10/01/2026", "Coffret ETB", "55,00 €", "110,00 €"]])
+                    };
+                    return Json(json!({
+                        "valueRanges": [{ "range": "'Achats'!2:2", "values": vals }]
+                    }));
+                }
+
+                let achats = if render == "FORMULA" {
+                    json!([
+                        ["Date", "Article", "Prix", "Double"],
+                        ["10/01/2026", "Coffret ETB", 55, "=C2*2"]
+                    ])
+                } else if render == "UNFORMATTED_VALUE" {
+                    json!([
+                        ["Date", "Article", "Prix", "Double"],
+                        ["10/01/2026", "Coffret ETB", 55.0, 110.0]
+                    ])
+                } else {
+                    json!([
+                        ["Date", "Article", "Prix", "Double"],
+                        ["10/01/2026", "Coffret ETB", "55,00 €", "110,00 €"]
+                    ])
+                };
+
+                Json(json!({
+                    "valueRanges": [
+                        { "range": "'Bilan'!A1:C10", "values": [["Total", "100 €"]] },
+                        { "range": "'Achats'!A1:D10", "values": achats }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/v4/spreadsheets/{id}/values:batchUpdate",
+            post(move |Json(body): Json<Value>| {
+                let w = Arc::clone(&written_clone);
+                async move {
+                    if let Some(arr) = body["data"].as_array() {
+                        let mut guard = w.lock().unwrap();
+                        for item in arr {
+                            if let Some(r) = item["range"].as_str() {
+                                guard.push(r.to_string());
+                            }
+                        }
+                    }
+                    Json(json!({ "totalUpdatedCells": 1 }))
+                }
+            }),
+        )
+        .route(
+            "/v4/spreadsheets/{id}/values/{range}",
+            post(move || {
+                let a = Arc::clone(&appended_clone);
+                async move {
+                    a.store(true, Ordering::SeqCst);
+                    Json(json!({ "updates": { "updatedRows": 1 } }))
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, mock).await.unwrap();
+    });
+    let base_url = format!("http://{addr}");
+    let (app, _state) = build_test_app(&base_url).await;
+
+    // 1. Read-only sheet ("Bilan") rejects POST append with 403 WORKSHEET_READ_ONLY
+    let ro_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/worksheets/bilan/rows")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "values": ["Test", "10"] }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ro_resp.status(), StatusCode::FORBIDDEN);
+
+    // 2. Editable sheet ("Achats") accepts POST append
+    let add_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/worksheets/achats/rows")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "values": ["12/01/2026", "Booster", "5", ""] }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(add_resp.status(), StatusCode::OK);
+    assert!(appended.load(Ordering::SeqCst));
+
+    // 3. Conflict check: stale expected_values returns 409 CONFLICT
+    let conflict_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/worksheets/achats/rows/2")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "updates": { "1": "New Name" },
+                        "expected_values": ["10/01/2026", "OLD STALE NAME", "55,00 €", "110,00 €"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(conflict_resp.status(), StatusCode::CONFLICT);
+
+    // 4. Formula protection: trying to update col 1 (text) + col 3 (formula `=C2*2`) ONLY writes col 1 (`B2`) and skips col 3 (`D2`)!
+    let edit_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/worksheets/achats/rows/2")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "updates": { "1": "Coffret ETB Updated", "3": "999" },
+                        "expected_values": ["10/01/2026", "Coffret ETB", "55,00 €", "110,00 €"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(edit_resp.status(), StatusCode::OK);
+    let ranges = written_ranges.lock().unwrap().clone();
+    assert!(ranges.iter().any(|r| r.ends_with("!B2")));
+    assert!(!ranges.iter().any(|r| r.ends_with("!D2")));
+
+    // 5. Rejects formula injection ('=...')
+    let inject_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/worksheets/achats/rows")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "values": ["12/01/2026", "=SUM(A1:A5)"] }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(inject_resp.status(), StatusCode::BAD_REQUEST);
 }

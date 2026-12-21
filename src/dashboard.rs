@@ -2,7 +2,8 @@ use crate::google_sheets::RawWorksheetGrid;
 use crate::models::{
     CellData, CellValue, ChartPoint, ChartSeries, ColumnMeta, ColumnType, DashboardResponse,
     ExpectedWorksheetState, KeyValueItem, KpiCard, ParsedWorksheet, WorkbookSnapshot,
-    WorksheetDataResponse, WorksheetPreview, WorksheetsOverviewResponse, EXPECTED_WORKSHEETS,
+    WorksheetDataResponse, WorksheetPreview, WorksheetsOverviewResponse, EDITABLE_WORKSHEET_KEYS,
+    EXPECTED_WORKSHEETS,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -49,7 +50,7 @@ pub fn parse_worksheet(grid: RawWorksheetGrid) -> ParsedWorksheet {
     let key_values = extract_key_values(&grid.rows);
     let header_row_index = detect_header_row(&grid.rows);
 
-    let (columns, rows) = if let Some(hdr_idx) = header_row_index {
+    let (columns, rows, sheet_row_numbers) = if let Some(hdr_idx) = header_row_index {
         let header_row = &grid.rows[hdr_idx];
         let max_cols = grid
             .rows
@@ -59,13 +60,15 @@ pub fn parse_worksheet(grid: RawWorksheetGrid) -> ParsedWorksheet {
             .max()
             .unwrap_or(header_row.len());
 
-        let mut raw_data_rows: Vec<Vec<CellData>> = grid
-            .rows
-            .iter()
-            .skip(hdr_idx + 1)
-            .filter(|r| r.iter().any(|c| !c.is_empty()))
-            .map(|r| pad_row(r, max_cols))
-            .collect();
+        let mut raw_data_rows: Vec<Vec<CellData>> = Vec::new();
+        let mut row_numbers: Vec<usize> = Vec::new();
+        for (offset, r) in grid.rows.iter().skip(hdr_idx + 1).enumerate() {
+            if r.iter().any(|c| !c.is_empty()) {
+                raw_data_rows.push(pad_row(r, max_cols));
+                // 1-based Google Sheets row index
+                row_numbers.push(hdr_idx + 1 + offset + 1);
+            }
+        }
 
         // Trim completely empty trailing columns
         let active_cols = compute_active_columns(header_row, &raw_data_rows, max_cols);
@@ -100,16 +103,18 @@ pub fn parse_worksheet(grid: RawWorksheetGrid) -> ParsedWorksheet {
             })
             .collect();
 
-        (columns, raw_data_rows)
+        (columns, raw_data_rows, row_numbers)
     } else {
         // Fallback: preserve all non-empty rows with generic column headers
         let max_cols = grid.rows.iter().map(Vec::len).max().unwrap_or(0);
-        let data_rows: Vec<Vec<CellData>> = grid
-            .rows
-            .iter()
-            .filter(|r| r.iter().any(|c| !c.is_empty()))
-            .map(|r| pad_row(r, max_cols))
-            .collect();
+        let mut data_rows: Vec<Vec<CellData>> = Vec::new();
+        let mut row_numbers: Vec<usize> = Vec::new();
+        for (idx, r) in grid.rows.iter().enumerate() {
+            if r.iter().any(|c| !c.is_empty()) {
+                data_rows.push(pad_row(r, max_cols));
+                row_numbers.push(idx + 1);
+            }
+        }
 
         let columns: Vec<ColumnMeta> = (0..max_cols)
             .map(|idx| ColumnMeta {
@@ -119,7 +124,7 @@ pub fn parse_worksheet(grid: RawWorksheetGrid) -> ParsedWorksheet {
             })
             .collect();
 
-        (columns, data_rows)
+        (columns, data_rows, row_numbers)
     };
 
     ParsedWorksheet {
@@ -127,6 +132,7 @@ pub fn parse_worksheet(grid: RawWorksheetGrid) -> ParsedWorksheet {
         header_row_index,
         columns,
         rows,
+        sheet_row_numbers,
         key_values,
         total_non_empty_rows,
     }
@@ -532,11 +538,65 @@ pub fn build_dashboard(
     }
 }
 
-/// Builds a full read-only response for a single worksheet.
+/// Returns true only for approved data-entry worksheets (`Achats`, `Ventes`, `Frais`, `Historique 2026`).
+/// Summary/formula sheets (`Bilan`, `Mensuel`, `Rendement`, `Réglages`) remain strictly read-only.
+pub fn is_worksheet_editable(
+    requested_key: &str,
+    resolved_title: &str,
+    mapping: &HashMap<String, String>,
+) -> bool {
+    let norm_req = normalize_name(requested_key);
+    let norm_title = normalize_name(resolved_title);
+
+    for &key in EDITABLE_WORKSHEET_KEYS {
+        if norm_req == normalize_name(key) {
+            return true;
+        }
+        if let Some(mapped) = mapping.get(key) {
+            if normalize_name(mapped) == norm_title {
+                return true;
+            }
+        }
+        if let Some((_, expected_name)) = EXPECTED_WORKSHEETS.iter().find(|(k, _)| *k == key) {
+            if normalize_name(expected_name) == norm_title
+                || normalize_name(expected_name) == norm_req
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Identifies column indices whose cells predominantly contain formulas.
+fn detect_formula_columns(ws: &ParsedWorksheet) -> Vec<usize> {
+    let mut formula_cols = Vec::new();
+    for col in &ws.columns {
+        let mut non_empty = 0usize;
+        let mut formulas = 0usize;
+        for row in &ws.rows {
+            if let Some(cell) = row.get(col.index) {
+                if !cell.is_empty() {
+                    non_empty += 1;
+                    if cell.is_formula {
+                        formulas += 1;
+                    }
+                }
+            }
+        }
+        if formulas > 0 && non_empty > 0 && (formulas * 100) / non_empty >= 30 {
+            formula_cols.push(col.index);
+        }
+    }
+    formula_cols
+}
+
+/// Builds a response for a single worksheet (with Safe Write Mode metadata).
 pub fn build_worksheet_response(
     requested_key: &str,
     ws: &ParsedWorksheet,
     snapshot: &WorkbookSnapshot,
+    mapping: &HashMap<String, String>,
     is_stale: bool,
 ) -> WorksheetDataResponse {
     let mut charts = build_charts_from_table(ws, 2);
@@ -552,13 +612,19 @@ pub fn build_worksheet_response(
         }
     }
 
+    let editable = is_worksheet_editable(requested_key, &ws.meta.title, mapping);
+    let formula_columns = detect_formula_columns(ws);
+
     WorksheetDataResponse {
         requested_key: requested_key.to_string(),
         resolved_title: ws.meta.title.clone(),
         synced_at: snapshot.synced_at,
         is_stale,
+        editable,
         columns: ws.columns.clone(),
         rows: ws.rows.clone(),
+        sheet_row_numbers: ws.sheet_row_numbers.clone(),
+        formula_columns,
         key_values: ws.key_values.clone(),
         charts,
         total_rows: ws.rows.len(),

@@ -1,7 +1,7 @@
 use crate::error::AppError;
 use crate::models::{CellData, CellValue, WorksheetMeta};
 use reqwest::{Client, StatusCode};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 use tracing::{debug, warn};
@@ -10,14 +10,32 @@ use url::Url;
 const DEFAULT_SHEETS_API_BASE: &str = "https://sheets.googleapis.com/v4/spreadsheets";
 const MAX_RETRY_ATTEMPTS: u32 = 3;
 
-/// Strictly READ-ONLY Google Sheets API v4 client.
-///
-/// Only implements GET operations for reading spreadsheet metadata and cell values.
-/// No write or mutation endpoints exist anywhere in this client.
+/// Google Sheets API v4 client supporting read operations plus Safe Write Mode
+/// (appending rows and updating non-formula cells on approved input sheets).
 #[derive(Clone)]
 pub struct GoogleSheetsClient {
     http: Client,
     api_base: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BatchUpdateValuesBody {
+    value_input_option: &'static str,
+    data: Vec<ValueRangeUpdate>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ValueRangeUpdate {
+    range: String,
+    values: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppendValuesBody {
+    values: Vec<Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -147,10 +165,10 @@ impl GoogleSheetsClient {
         })
     }
 
-    /// Reads calculated cell values for all worksheets in a single pair of read-only `values:batchGet` calls:
+    /// Reads calculated cell values and formula flags for all worksheets:
     /// 1) `FORMATTED_VALUE` for Google Sheets' exact display strings (currency, dates, percentages)
-    /// 2) `UNFORMATTED_VALUE` with `FORMATTED_STRING` dates for exact numeric sorting & charts.
-    /// Never requests `FORMULA` text.
+    /// 2) `UNFORMATTED_VALUE` with `FORMATTED_STRING` dates for exact numeric sorting & charts
+    /// 3) `FORMULA` solely to detect which cells contain formulas (`=...`) so Safe Write Mode locks them.
     pub async fn fetch_all_worksheets(
         &self,
         access_token: &str,
@@ -184,6 +202,11 @@ impl GoogleSheetsClient {
             )
             .await?;
 
+        let formula_ranges = self
+            .batch_get_values(access_token, &metadata.spreadsheet_id, &ranges, "FORMULA")
+            .await
+            .unwrap_or_default();
+
         let mut grids = Vec::with_capacity(metadata.sheets.len());
         for (idx, meta) in metadata.sheets.iter().enumerate() {
             let fmt_rows = formatted_ranges
@@ -196,8 +219,13 @@ impl GoogleSheetsClient {
                 .and_then(|vr| vr.values.as_ref())
                 .cloned()
                 .unwrap_or_default();
+            let form_rows = formula_ranges
+                .get(idx)
+                .and_then(|vr| vr.values.as_ref())
+                .cloned()
+                .unwrap_or_default();
 
-            let rows = merge_formatted_and_raw_rows(&fmt_rows, &raw_rows);
+            let rows = merge_formatted_raw_and_formula_rows(&fmt_rows, &raw_rows, &form_rows);
             grids.push(RawWorksheetGrid {
                 meta: meta.clone(),
                 rows,
@@ -205,6 +233,138 @@ impl GoogleSheetsClient {
         }
 
         Ok(grids)
+    }
+
+    /// Reads a single 1-based row's formatted values and formula flags directly from Google Sheets
+    /// for optimistic conflict checking and formula protection before updating.
+    pub async fn fetch_single_row_state(
+        &self,
+        access_token: &str,
+        spreadsheet_id: &str,
+        sheet_title: &str,
+        sheet_row_number: usize,
+    ) -> Result<(Vec<String>, Vec<bool>), AppError> {
+        let row_range = format!(
+            "{}!{sheet_row_number}:{sheet_row_number}",
+            format_sheet_range(sheet_title)
+        );
+        let ranges = vec![row_range];
+
+        let fmt = self
+            .batch_get_values(access_token, spreadsheet_id, &ranges, "FORMATTED_VALUE")
+            .await?;
+        let formulas = self
+            .batch_get_values(access_token, spreadsheet_id, &ranges, "FORMULA")
+            .await
+            .unwrap_or_default();
+
+        let formatted_cells = fmt
+            .first()
+            .and_then(|vr| vr.values.as_ref())
+            .and_then(|rows| rows.first())
+            .map(|r| r.iter().map(value_to_string).collect())
+            .unwrap_or_default();
+
+        let formula_flags = formulas
+            .first()
+            .and_then(|vr| vr.values.as_ref())
+            .and_then(|rows| rows.first())
+            .map(|r| r.iter().map(is_formula_value).collect())
+            .unwrap_or_default();
+
+        Ok((formatted_cells, formula_flags))
+    }
+
+    /// Updates specific individual cells in a row (skipping any formula cells) via `values:batchUpdate`.
+    pub async fn update_cells_in_row(
+        &self,
+        access_token: &str,
+        spreadsheet_id: &str,
+        sheet_title: &str,
+        sheet_row_number: usize,
+        cell_updates: &[(usize, String)],
+    ) -> Result<(), AppError> {
+        if cell_updates.is_empty() {
+            return Ok(());
+        }
+
+        let quoted_sheet = format_sheet_range(sheet_title);
+        let data: Vec<ValueRangeUpdate> = cell_updates
+            .iter()
+            .map(|(col_idx, value)| {
+                let col_letter = column_index_to_a1(*col_idx);
+                ValueRangeUpdate {
+                    range: format!("{quoted_sheet}!{col_letter}{sheet_row_number}"),
+                    values: vec![vec![value.clone()]],
+                }
+            })
+            .collect();
+
+        let url = format!("{}/{}/values:batchUpdate", self.api_base, spreadsheet_id);
+        let body = BatchUpdateValuesBody {
+            value_input_option: "USER_ENTERED",
+            data,
+        };
+
+        let resp = self
+            .http
+            .post(&url)
+            .bearer_auth(access_token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| AppError::NetworkError(e.to_string()))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(map_google_http_error(status, &text));
+        }
+
+        Ok(())
+    }
+
+    /// Appends a new row to an editable worksheet via `values/{range}:append`.
+    pub async fn append_row(
+        &self,
+        access_token: &str,
+        spreadsheet_id: &str,
+        sheet_title: &str,
+        values: &[String],
+    ) -> Result<(), AppError> {
+        let range = format!("{}!A1", format_sheet_range(sheet_title));
+        let encoded_range =
+            url::form_urlencoded::byte_serialize(range.as_bytes()).collect::<String>();
+        let mut url = Url::parse(&format!(
+            "{}/{}/values/{}:append",
+            self.api_base, spreadsheet_id, encoded_range
+        ))
+        .map_err(|e| AppError::InvalidSpreadsheetId(e.to_string()))?;
+
+        url.query_pairs_mut()
+            .append_pair("valueInputOption", "USER_ENTERED")
+            .append_pair("insertDataOption", "INSERT_ROWS");
+
+        let body = AppendValuesBody {
+            values: vec![values.to_vec()],
+        };
+
+        let resp = self
+            .http
+            .post(url)
+            .bearer_auth(access_token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| AppError::NetworkError(e.to_string()))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(map_google_http_error(status, &text));
+        }
+
+        Ok(())
     }
 
     async fn batch_get_values(
@@ -321,9 +481,38 @@ pub fn format_sheet_range(sheet_title: &str) -> String {
 }
 
 fn map_google_http_error(status: StatusCode, body: &str) -> AppError {
+    let lower = body.to_ascii_lowercase();
     match status {
+        StatusCode::BAD_REQUEST
+            if lower.contains("must not be an office file")
+                || lower.contains("not supported for this document") =>
+        {
+            AppError::GoogleApiError(
+                "This file is still an Excel (.xlsx) Office document in Google Drive. Open it in Google Sheets, choose File → Save as Google Sheets, and paste the new Google Sheets URL in Settings."
+                    .to_string(),
+            )
+        }
         StatusCode::UNAUTHORIZED => AppError::NotAuthenticated,
-        StatusCode::FORBIDDEN => AppError::GooglePermissionDenied,
+        StatusCode::FORBIDDEN => {
+            if lower.contains("service_disabled")
+                || lower.contains("has not been used in project")
+                || lower.contains("is disabled")
+            {
+                AppError::GoogleApiError(
+                    "Google Sheets API is not enabled in your Google Cloud project. Enable 'Google Sheets API' in Google Cloud Console and retry."
+                        .to_string(),
+                )
+            } else if lower.contains("insufficient")
+                || lower.contains("access_token_scope_insufficient")
+            {
+                AppError::GoogleApiError(
+                    "Google Sheets read-only permission was not granted during sign-in. Disconnect and reconnect your Google account, making sure the Google Sheets checkbox is ticked."
+                        .to_string(),
+                )
+            } else {
+                AppError::GooglePermissionDenied
+            }
+        }
         StatusCode::NOT_FOUND => AppError::SpreadsheetNotFound,
         StatusCode::TOO_MANY_REQUESTS => AppError::GoogleRateLimited,
         _ => {
@@ -337,24 +526,73 @@ fn map_google_http_error(status: StatusCode, body: &str) -> AppError {
     }
 }
 
+/// Converts a 0-based column index into A1 column letters (0 -> "A", 25 -> "Z", 26 -> "AA").
+pub fn column_index_to_a1(mut index: usize) -> String {
+    let mut letters = Vec::new();
+    loop {
+        let rem = index % 26;
+        letters.push((b'A' + rem as u8) as char);
+        if index < 26 {
+            break;
+        }
+        index = (index / 26) - 1;
+    }
+    letters.into_iter().rev().collect()
+}
+
+fn value_to_string(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn is_formula_value(v: &Value) -> bool {
+    match v {
+        Value::String(s) => s.trim_start().starts_with('='),
+        _ => false,
+    }
+}
+
 /// Merges Google Sheets `FORMATTED_VALUE` and `UNFORMATTED_VALUE` grids into typed `CellData`.
 pub fn merge_formatted_and_raw_rows(
     formatted_rows: &[Vec<Value>],
     raw_rows: &[Vec<Value>],
 ) -> Vec<Vec<CellData>> {
-    let total_rows = formatted_rows.len().max(raw_rows.len());
+    merge_formatted_raw_and_formula_rows(formatted_rows, raw_rows, &[])
+}
+
+/// Merges `FORMATTED_VALUE`, `UNFORMATTED_VALUE`, and `FORMULA` grids so formula cells are marked locked.
+pub fn merge_formatted_raw_and_formula_rows(
+    formatted_rows: &[Vec<Value>],
+    raw_rows: &[Vec<Value>],
+    formula_rows: &[Vec<Value>],
+) -> Vec<Vec<CellData>> {
+    let total_rows = formatted_rows
+        .len()
+        .max(raw_rows.len())
+        .max(formula_rows.len());
     let mut output = Vec::with_capacity(total_rows);
 
     for r in 0..total_rows {
         let fmt_row = formatted_rows.get(r);
         let raw_row = raw_rows.get(r);
-        let col_count = fmt_row.map_or(0, Vec::len).max(raw_row.map_or(0, Vec::len));
+        let form_row = formula_rows.get(r);
+        let col_count = fmt_row
+            .map_or(0, Vec::len)
+            .max(raw_row.map_or(0, Vec::len))
+            .max(form_row.map_or(0, Vec::len));
 
         let mut row_cells = Vec::with_capacity(col_count);
         for c in 0..col_count {
             let fmt_val = fmt_row.and_then(|row| row.get(c));
             let raw_val = raw_row.and_then(|row| row.get(c));
-            row_cells.push(parse_cell(fmt_val, raw_val));
+            let is_formula = form_row
+                .and_then(|row| row.get(c))
+                .is_some_and(is_formula_value);
+            row_cells.push(parse_cell(fmt_val, raw_val, is_formula));
         }
         output.push(row_cells);
     }
@@ -362,7 +600,7 @@ pub fn merge_formatted_and_raw_rows(
     output
 }
 
-fn parse_cell(fmt_val: Option<&Value>, raw_val: Option<&Value>) -> CellData {
+fn parse_cell(fmt_val: Option<&Value>, raw_val: Option<&Value>, is_formula: bool) -> CellData {
     let formatted = match fmt_val {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Number(n)) => n.to_string(),
@@ -412,6 +650,7 @@ fn parse_cell(fmt_val: Option<&Value>, raw_val: Option<&Value>) -> CellData {
     CellData {
         raw,
         formatted: display,
+        is_formula,
     }
 }
 

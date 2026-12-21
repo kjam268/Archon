@@ -108,8 +108,8 @@ body {
 }
 
 .brand-mark {
-  width: 38px;
-  height: 38px;
+  width: 40px;
+  height: 40px;
   border-radius: 10px;
   background: linear-gradient(135deg, #2563eb, #10b981);
   color: #fff;
@@ -119,6 +119,14 @@ body {
   place-items: center;
   letter-spacing: -0.02em;
   flex-shrink: 0;
+  overflow: hidden;
+}
+
+.brand-logo {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
 }
 
 .brand-text {
@@ -915,6 +923,242 @@ body {
 /* Mobile Responsive */
 .mobile-only {
   display: none;
+}
+
+/* Market Prices & Matcher Modal */
+.game-pills-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.game-stat-card {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.game-stat-name {
+  font-weight: 700;
+  font-size: 13.5px;
+}
+
+.game-stat-meta {
+  font-size: 12px;
+  color: var(--text-soft);
+}
+
+.product-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 220px;
+}
+
+.product-thumb {
+  width: 34px;
+  height: 46px;
+  object-fit: contain;
+  border-radius: 4px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+  cursor: zoom-in;
+  transition: transform 0.14s ease, border-color 0.14s ease;
+}
+
+.product-thumb:hover {
+  transform: scale(1.08);
+  border-color: var(--accent);
+}
+
+.card-zoom-preview {
+  position: fixed;
+  margin: 0;
+  z-index: 9999;
+  pointer-events: none;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 8px;
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.35);
+  width: 248px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  opacity: 0;
+  transform: scale(0.96);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.card-zoom-preview.visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.card-zoom-preview img {
+  width: 100%;
+  height: auto;
+  max-height: 330px;
+  object-fit: contain;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  display: block;
+}
+
+.card-zoom-caption {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  text-align: center;
+  line-height: 1.3;
+}
+
+.product-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.product-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.product-sub {
+  font-size: 11.5px;
+  color: var(--text-soft);
+}
+
+.search-results-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.search-result-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.search-result-price {
+  margin-left: auto;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.price-eur {
+  font-weight: 700;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.price-hover {
+  position: relative;
+  display: inline-block;
+  cursor: help;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.price-hover::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 0;
+  white-space: nowrap;
+  padding: 5px 9px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #f8fafc;
+  background: #0f172a;
+  box-shadow: var(--shadow-md);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(2px);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  z-index: 50;
+}
+
+.price-hover:hover::after,
+.price-hover:focus-visible::after {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.price-usd {
+  font-size: 11px;
+  color: var(--text-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+dialog.matcher-dialog {
+  width: min(760px, 94vw);
+  max-height: 85vh;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  padding: 0;
+  box-shadow: var(--shadow-md);
+}
+
+dialog.matcher-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.6);
+}
+
+.dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dialog-body {
+  padding: 18px 20px;
+  overflow-y: auto;
+  max-height: 68vh;
+}
+
+.checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.btn-xs {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.field-custom-input {
+  margin-top: 6px;
+}
+
+.prefill-hint {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--positive);
+  margin-left: 8px;
 }
 
 .sidebar-backdrop {

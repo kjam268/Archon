@@ -48,7 +48,7 @@ pub fn extract_spreadsheet_id(input: &str) -> Result<String, AppError> {
         // Standard format: /spreadsheets/d/<ID>/...
         // Also supports /spreadsheets/u/0/d/<ID>/...
         let d_pos = segments.iter().position(|&s| s == "d");
-        let has_spreadsheets = segments.iter().any(|&s| s == "spreadsheets");
+        let has_spreadsheets = segments.contains(&"spreadsheets");
         if !has_spreadsheets {
             return Err(AppError::InvalidSpreadsheetUrl(
                 "URL does not point to a Google Sheets spreadsheet (/spreadsheets/d/...)."
