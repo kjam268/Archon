@@ -781,7 +781,9 @@ impl MarketPriceService {
     ) -> Result<(), AppError> {
         let key = normalize_name(item_key);
         if key.is_empty() {
-            return Err(AppError::InvalidInput("Item key cannot be empty.".to_string()));
+            return Err(AppError::InvalidInput(
+                "Item key cannot be empty.".to_string(),
+            ));
         }
         if let Some(price) = unit_price_eur {
             if price < 0.0 || !price.is_finite() {

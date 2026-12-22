@@ -1212,11 +1212,130 @@ function renderSetupRequired(reasonTitle, reasonText) {
   );
 }
 
-// --- Interactive Portfolio Donut Graph (Feature 2) ---
+// --- Interactive Portfolio Multi-View Card (Donut | Graph | Cards | Treemap) ---
 const SLICE_COLORS = ['#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#f97316'];
 
+function openMarketPriceOverrideModal(item, onSaved) {
+  const prev = document.getElementById('price-override-dialog');
+  if (prev) prev.remove();
+
+  const priceInput = el('input', {
+    type: 'number',
+    step: '0.01',
+    min: '0',
+    className: 'input',
+    value: item.unit_market_eur != null ? item.unit_market_eur.toFixed(2) : '',
+    placeholder: 'Unit market price in € (e.g. 165.00)',
+    required: true,
+  });
+
+  const saveBtn = el('button', {
+    type: 'submit',
+    className: 'btn btn-primary',
+    text: 'Save Market Price',
+  });
+
+  const resetBtn = item.is_manual_price
+    ? el('button', {
+        type: 'button',
+        className: 'btn btn-danger',
+        text: 'Reset to Auto (-20% TCGCSV)',
+        onClick: async () => {
+          await apiFetch('/api/market/override', {
+            method: 'POST',
+            body: { item_key: item.item_key, unit_price_eur: null },
+          });
+          dialog.close();
+          setBanner('info', `Reset ${item.name} back to automatic online market price.`);
+          onSaved();
+        },
+      })
+    : null;
+
+  const form = el(
+    'form',
+    {
+      className: 'form-grid',
+      onSubmit: async (e) => {
+        e.preventDefault();
+        saveBtn.disabled = true;
+        try {
+          await apiFetch('/api/market/override', {
+            method: 'POST',
+            body: {
+              item_key: item.item_key,
+              unit_price_eur: Number(priceInput.value),
+            },
+          });
+          dialog.close();
+          setBanner('success', `Saved custom market price for ${item.name}.`);
+          onSaved();
+        } catch (err) {
+          setBanner('error', err.message);
+        } finally {
+          saveBtn.disabled = false;
+        }
+      },
+    },
+    el(
+      'div',
+      { className: 'field' },
+      el('label', { text: `Current Unit Market Price (€) — Qty: ${item.quantity}` }),
+      priceInput,
+      el('span', {
+        className: 'field-hint',
+        text: item.tcgcsv_unit_formatted
+          ? `Buying price: ${item.unit_price || '—'} · Raw TCGCSV: ${item.tcgcsv_unit_formatted}`
+          : `Buying price: ${item.unit_price || '—'} · Saved locally in Archon (Google Sheet untouched).`,
+      })
+    ),
+    el(
+      'div',
+      { className: 'button-row' },
+      saveBtn,
+      resetBtn,
+      el('button', {
+        type: 'button',
+        className: 'btn btn-secondary',
+        text: 'Cancel',
+        onClick: () => dialog.close(),
+      })
+    )
+  );
+
+  const dialog = el(
+    'dialog',
+    { id: 'price-override-dialog', className: 'matcher-dialog' },
+    el(
+      'div',
+      { className: 'dialog-header' },
+      el(
+        'div',
+        {},
+        el('h3', { className: 'card-title', text: 'Edit Current Market Price' }),
+        el('p', { className: 'card-subtitle', text: item.name })
+      ),
+      el('button', {
+        type: 'button',
+        className: 'icon-btn',
+        'aria-label': 'Close',
+        text: '✕',
+        onClick: () => dialog.close(),
+      })
+    ),
+    el('div', { className: 'dialog-body' }, form)
+  );
+  dialog.addEventListener('click', (e) => {
+    if (e.target === dialog) dialog.close();
+  });
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  priceInput.focus();
+}
+
 function renderPortfolioInteractiveCard(data, onSelectGame) {
-  let mode = 'game'; // 'game' | 'type'
+  let viewType = localStorage.getItem('archon_portfolio_view') || 'donut'; // 'donut' | 'graph' | 'cards' | 'treemap'
+  let groupMode = 'game'; // 'game' | 'type'
   const portfolioItems = data.portfolio?.length ? data.portfolio : data.kpis || [];
   const svgNS = 'http://www.w3.org/2000/svg';
   const svgEl = (tag, attrs = {}, text = null) => {
@@ -1226,17 +1345,47 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
     return n;
   };
 
-  const donutWrap = el('div', { className: 'donut-box' });
+  const bodyHost = el('div');
+
+  const viewDefs = [
+    { id: 'donut', label: 'Donut' },
+    { id: 'graph', label: 'Graph' },
+    { id: 'cards', label: 'Cards' },
+    { id: 'treemap', label: 'Treemap' },
+  ];
+  const viewButtons = {};
+  const viewSwitcher = el(
+    'div',
+    { className: 'view-segmented', role: 'tablist', 'aria-label': 'Portfolio view mode' },
+    ...viewDefs.map((v) => {
+      const btn = el('button', {
+        type: 'button',
+        role: 'tab',
+        className: `view-seg-btn${viewType === v.id ? ' active' : ''}`,
+        text: v.label,
+        onClick: () => {
+          viewType = v.id;
+          localStorage.setItem('archon_portfolio_view', viewType);
+          for (const [k, b] of Object.entries(viewButtons)) {
+            b.classList.toggle('active', k === viewType);
+          }
+          renderBody();
+        },
+      });
+      viewButtons[v.id] = btn;
+      return btn;
+    })
+  );
 
   const modeGameBtn = el('button', {
     type: 'button',
     className: 'btn btn-primary btn-xs',
     text: 'By Game',
     onClick: () => {
-      mode = 'game';
+      groupMode = 'game';
       modeGameBtn.className = 'btn btn-primary btn-xs';
       modeTypeBtn.className = 'btn btn-secondary btn-xs';
-      drawDonut();
+      renderBody();
     },
   });
   const modeTypeBtn = el('button', {
@@ -1244,20 +1393,38 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
     className: 'btn btn-secondary btn-xs',
     text: 'Sealed vs Singles',
     onClick: () => {
-      mode = 'type';
+      groupMode = 'type';
       modeTypeBtn.className = 'btn btn-primary btn-xs';
       modeGameBtn.className = 'btn btn-secondary btn-xs';
-      drawDonut();
+      renderBody();
     },
   });
 
-  function drawDonut() {
-    const slices = mode === 'game' ? data.portfolio_by_game || [] : data.portfolio_by_type || [];
+  function buildMetricStrip() {
+    return portfolioItems.length > 0
+      ? el(
+          'div',
+          { className: 'portfolio-strip' },
+          ...portfolioItems.map((m) =>
+            el(
+              'div',
+              { className: `portfolio-metric tone-${m.tone}` },
+              el('span', { className: 'portfolio-metric-label', text: m.label }),
+              el('span', { className: 'portfolio-metric-value', text: m.formatted_value }),
+              el('span', { className: 'kpi-source', text: m.source_sheet })
+            )
+          )
+        )
+      : el('p', { className: 'card-subtitle', text: 'No portfolio metrics detected in Bilan yet.' });
+  }
+
+  function buildDonutBox(slices) {
+    const donutWrap = el('div', { className: 'donut-box' });
     if (slices.length === 0) {
-      donutWrap.replaceChildren(
+      donutWrap.appendChild(
         el('p', { className: 'card-subtitle', text: 'No stock composition data yet.' })
       );
-      return;
+      return donutWrap;
     }
 
     const total = slices.reduce((acc, s) => acc + s.value_eur, 0) || 1;
@@ -1269,44 +1436,23 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
       viewBox: '0 0 220 220',
       class: 'donut-svg',
       role: 'img',
-      'aria-label': 'Interactive portfolio composition graph',
+      'aria-label': 'Interactive portfolio donut graph',
     });
 
     const centerVal = svgEl(
       'text',
-      {
-        x: '110',
-        y: '105',
-        'text-anchor': 'middle',
-        fill: 'currentColor',
-        'font-size': '17',
-        'font-weight': '800',
-      },
+      { x: '110', y: '105', 'text-anchor': 'middle', fill: 'currentColor', 'font-size': '17', 'font-weight': '800' },
       data.stock_total_formatted || `${total.toFixed(0)} €`
     );
     const centerLbl = svgEl(
       'text',
-      {
-        x: '110',
-        y: '124',
-        'text-anchor': 'middle',
-        fill: 'currentColor',
-        'fill-opacity': '0.65',
-        'font-size': '11',
-      },
+      { x: '110', y: '124', 'text-anchor': 'middle', fill: 'currentColor', 'fill-opacity': '0.65', 'font-size': '11' },
       'Total Stock Value'
     );
     const centerSub = svgEl(
       'text',
-      {
-        x: '110',
-        y: '140',
-        'text-anchor': 'middle',
-        fill: 'currentColor',
-        'fill-opacity': '0.55',
-        'font-size': '10.5',
-      },
-      mode === 'game' ? 'Click a game to filter' : 'Hover segments'
+      { x: '110', y: '140', 'text-anchor': 'middle', fill: 'currentColor', 'fill-opacity': '0.55', 'font-size': '10.5' },
+      groupMode === 'game' ? 'Click a game to filter' : 'Hover segments'
     );
 
     const legend = el('div', { className: 'donut-legend' });
@@ -1341,12 +1487,12 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
       const reset = () => {
         centerVal.textContent = data.stock_total_formatted || `${total.toFixed(0)} €`;
         centerLbl.textContent = 'Total Stock Value';
-        centerSub.textContent = mode === 'game' ? 'Click a game to filter' : 'Hover segments';
+        centerSub.textContent = groupMode === 'game' ? 'Click a game to filter' : 'Hover segments';
         circle.classList.remove('active');
         chip.classList.remove('active');
       };
       const activate = () => {
-        if (mode === 'game' && onSelectGame) onSelectGame(slice.label);
+        if (groupMode === 'game' && onSelectGame) onSelectGame(slice.label);
       };
 
       const chip = el(
@@ -1375,9 +1521,146 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
     svg.appendChild(centerLbl);
     svg.appendChild(centerSub);
     donutWrap.replaceChildren(svg, legend);
+    return donutWrap;
   }
 
-  drawDonut();
+  function buildBarGraph(slices) {
+    if (slices.length === 0) {
+      return el('p', { className: 'card-subtitle', text: 'No stock data available for graph.' });
+    }
+    const W = 760;
+    const H = 250;
+    const pad = { top: 24, right: 20, bottom: 54, left: 72 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+    const maxVal = Math.max(...slices.map((s) => s.value_eur), 1);
+
+    const svg = svgEl('svg', {
+      viewBox: `0 0 ${W} ${H}`,
+      className: 'chart-svg',
+      role: 'img',
+      'aria-label': 'Portfolio bar graph',
+    });
+
+    for (let i = 0; i <= 4; i++) {
+      const v = (maxVal * i) / 4;
+      const y = pad.top + plotH - (i / 4) * plotH;
+      svg.appendChild(
+        svgEl('line', { x1: pad.left, x2: W - pad.right, y1: y, y2: y, stroke: 'currentColor', 'stroke-opacity': '0.12' })
+      );
+      svg.appendChild(
+        svgEl('text', { x: pad.left - 8, y: y + 4, 'text-anchor': 'end', fill: 'currentColor', 'fill-opacity': '0.6', 'font-size': '11' }, formatCompactNumber(v, '€'))
+      );
+    }
+
+    const step = plotW / slices.length;
+    const barW = Math.max(24, Math.min(72, step * 0.58));
+
+    slices.forEach((s, idx) => {
+      const color = SLICE_COLORS[idx % SLICE_COLORS.length];
+      const x = pad.left + step * idx + (step - barW) / 2;
+      const h = Math.max(4, (s.value_eur / maxVal) * plotH);
+      const y = pad.top + plotH - h;
+
+      const g = svgEl('g', { style: groupMode === 'game' ? 'cursor:pointer;' : '' });
+      const rect = svgEl('rect', { x, y, width: barW, height: h, rx: '6', fill: color, 'fill-opacity': '0.9' });
+      rect.appendChild(svgEl('title', {}, `${s.label}: ${s.formatted_value} (${s.share_pct.toFixed(1)}%)`));
+      g.appendChild(rect);
+
+      g.appendChild(
+        svgEl('text', { x: x + barW / 2, y: y - 6, 'text-anchor': 'middle', fill: 'currentColor', 'font-size': '11', 'font-weight': '700' }, `${s.share_pct.toFixed(0)}%`)
+      );
+      const shortLbl = s.label.length > 15 ? `${s.label.slice(0, 14)}…` : s.label;
+      g.appendChild(
+        svgEl('text', { x: x + barW / 2, y: H - 22, 'text-anchor': 'middle', fill: 'currentColor', 'fill-opacity': '0.75', 'font-size': '11.5', 'font-weight': '600' }, shortLbl)
+      );
+      g.appendChild(
+        svgEl('text', { x: x + barW / 2, y: H - 7, 'text-anchor': 'middle', fill: 'currentColor', 'fill-opacity': '0.55', 'font-size': '10.5' }, s.formatted_value)
+      );
+      if (groupMode === 'game' && onSelectGame) {
+        g.addEventListener('click', () => onSelectGame(s.label));
+      }
+      svg.appendChild(g);
+    });
+
+    return el('div', { className: 'chart-svg-wrap' }, svg);
+  }
+
+  function buildTreemap(slices) {
+    if (slices.length === 0) {
+      return el('p', { className: 'card-subtitle', text: 'No stock data available for treemap.' });
+    }
+    return el(
+      'div',
+      { className: 'treemap-grid' },
+      ...slices.map((s, idx) => {
+        const color = SLICE_COLORS[idx % SLICE_COLORS.length];
+        const flexBasis = Math.max(18, Math.min(48, Math.round(s.share_pct * 1.4)));
+        return el(
+          'button',
+          {
+            type: 'button',
+            className: 'treemap-tile',
+            style: `background:${color}; flex: ${Math.max(1, Math.round(s.share_pct))} 1 ${flexBasis}%;`,
+            title: `${s.label}: ${s.formatted_value} (${s.share_pct.toFixed(1)}%)`,
+            onClick: () => {
+              if (groupMode === 'game' && onSelectGame) onSelectGame(s.label);
+            },
+          },
+          el('span', { className: 'treemap-tile-label', text: s.label }),
+          el('span', { className: 'treemap-tile-val', text: s.formatted_value }),
+          el('span', {
+            className: 'treemap-tile-sub',
+            text: `${s.share_pct.toFixed(1)}% · ${s.item_count} lots`,
+          })
+        );
+      })
+    );
+  }
+
+  function renderBody() {
+    const slices = groupMode === 'game' ? data.portfolio_by_game || [] : data.portfolio_by_type || [];
+    if (viewType === 'donut') {
+      bodyHost.replaceChildren(
+        el('div', { className: 'portfolio-layout' }, buildDonutBox(slices), buildMetricStrip())
+      );
+    } else if (viewType === 'graph') {
+      bodyHost.replaceChildren(
+        el('div', { className: 'section-stack' }, buildBarGraph(slices), buildMetricStrip())
+      );
+    } else if (viewType === 'treemap') {
+      bodyHost.replaceChildren(
+        el('div', { className: 'section-stack' }, buildTreemap(slices), buildMetricStrip())
+      );
+    } else {
+      // 'cards'
+      const sliceCards = slices.length
+        ? el(
+            'div',
+            { className: 'portfolio-strip', style: 'margin-top:12px;' },
+            ...slices.map((s, idx) => {
+              const color = SLICE_COLORS[idx % SLICE_COLORS.length];
+              return el(
+                'div',
+                {
+                  className: 'portfolio-metric',
+                  style: `border-left: 4px solid ${color}; cursor:${groupMode === 'game' ? 'pointer' : 'default'};`,
+                  onClick: () => {
+                    if (groupMode === 'game' && onSelectGame) onSelectGame(s.label);
+                  },
+                },
+                el('span', { className: 'portfolio-metric-label', text: s.label }),
+                el('span', { className: 'portfolio-metric-value', text: s.formatted_value }),
+                el('span', { className: 'kpi-source', text: `${s.share_pct.toFixed(1)}% · ${s.item_count} lots` })
+              );
+            })
+          )
+        : null;
+      bodyHost.replaceChildren(buildMetricStrip(), sliceCards);
+    }
+  }
+
+  renderBody();
 
   return el(
     'section',
@@ -1392,38 +1675,20 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
         el('p', {
           className: 'card-subtitle',
           text: data.active_period
-            ? `Active period: ${data.active_period} · Interactive stock composition & live Bilan components`
-            : 'Interactive stock composition & live portfolio components',
+            ? `Active period: ${data.active_period} · Switch between Donut, Graph, Cards & Treemap`
+            : 'Interactive portfolio views · Switch between Donut, Graph, Cards & Treemap',
         })
       ),
       el(
         'div',
         { className: 'button-row' },
+        viewSwitcher,
         modeGameBtn,
         modeTypeBtn,
         el('a', { href: '#sheet/bilan', className: 'btn btn-secondary btn-xs', text: 'Open Bilan' })
       )
     ),
-    el(
-      'div',
-      { className: 'portfolio-layout' },
-      donutWrap,
-      portfolioItems.length > 0
-        ? el(
-            'div',
-            { className: 'portfolio-strip' },
-            ...portfolioItems.map((m) =>
-              el(
-                'div',
-                { className: `portfolio-metric tone-${m.tone}` },
-                el('span', { className: 'portfolio-metric-label', text: m.label }),
-                el('span', { className: 'portfolio-metric-value', text: m.formatted_value }),
-                el('span', { className: 'kpi-source', text: m.source_sheet })
-              )
-            )
-          )
-        : el('p', { className: 'card-subtitle', text: 'No portfolio metrics detected in Bilan yet.' })
-    )
+    bodyHost
   );
 }
 
@@ -2375,7 +2640,29 @@ async function renderDashboardView(root) {
         item.stock_type && el('span', { className: 'cash-detail-chip', text: item.stock_type }),
         item.language && el('span', { className: 'cash-detail-chip', text: item.language }),
         item.lot && el('span', { className: 'cash-detail-chip mono', text: item.lot }),
+        item.is_manual_price && el('span', { className: 'pill pill-found', text: 'Manual €' }),
       ].filter(Boolean);
+
+      const mktTrendClass =
+        item.price_trend === 'higher'
+          ? 'val-positive'
+          : item.price_trend === 'lower'
+            ? 'val-negative'
+            : '';
+
+      const mktPriceNode =
+        item.unit_market_eur != null && item.tcgcsv_unit_formatted && !item.is_manual_price
+          ? el('div', {
+              className: `dash-list-amount price-hover ${mktTrendClass}`,
+              tabindex: '0',
+              title: `TCGCSV: ${item.tcgcsv_unit_formatted}/u`,
+              dataset: { tooltip: `TCGCSV: ${item.tcgcsv_unit_formatted}/u` },
+              text: `${item.unit_market_formatted}/u`,
+            })
+          : el('div', {
+              className: `dash-list-amount ${mktTrendClass}`,
+              text: item.unit_market_eur != null ? `${item.unit_market_formatted}/u` : '—',
+            });
 
       const li = el(
         'li',
@@ -2383,6 +2670,14 @@ async function renderDashboardView(root) {
         el(
           'div',
           { className: 'dash-list-main' },
+          item.image_url
+            ? el('img', {
+                src: item.image_url,
+                alt: item.name,
+                className: 'product-thumb',
+                loading: 'lazy',
+              })
+            : null,
           el(
             'div',
             { className: 'dash-list-text' },
@@ -2395,20 +2690,44 @@ async function renderDashboardView(root) {
         ),
         el(
           'div',
-          { className: 'dash-list-right' },
+          { className: 'dash-list-right stock-price-cols' },
           linkBtn,
           el(
             'div',
-            { style: 'text-align:right;' },
+            { className: 'stock-price-box' },
+            el('div', { className: 'stock-price-kicker', text: 'Buying Price' }),
             el('div', {
               className: 'dash-list-amount',
-              text: item.total_cost || item.unit_price || '—',
+              text: item.unit_price || item.total_cost || '—',
             }),
             el('div', {
               className: 'dash-list-sub',
-              text: `Qty: ${item.quantity}${item.unit_price ? ` · ${item.unit_price}/u` : ''}`,
+              text: `Qty ${item.quantity} · ${item.total_cost || '—'}`,
             })
-          )
+          ),
+          el(
+            'div',
+            { className: 'stock-price-box' },
+            el('div', {
+              className: 'stock-price-kicker',
+              text: item.is_manual_price ? 'Market (Manual)' : 'Market (-20%)',
+            }),
+            mktPriceNode,
+            el('div', {
+              className: `dash-list-sub ${mktTrendClass}`,
+              text: item.total_market_eur != null ? `Total: ${item.total_market_formatted}` : 'Not priced',
+            })
+          ),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-secondary btn-xs',
+            text: 'Edit €',
+            title: 'Set a custom current market price for this item',
+            onClick: () =>
+              openMarketPriceOverrideModal(item, () => {
+                renderDashboardView(root);
+              }),
+          })
         )
       );
       stockListEl.appendChild(li);

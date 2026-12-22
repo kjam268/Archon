@@ -1498,16 +1498,14 @@ pub fn enrich_dashboard_stock_with_market(
             .unwrap_or(1.0);
 
         if let Some(m) = matched {
-            item.image_url = m
-                .matched_product
-                .as_ref()
-                .and_then(|p| p.image_url.clone());
+            item.image_url = m.matched_product.as_ref().and_then(|p| p.image_url.clone());
             if m.unit_tcgcsv_eur.is_some() {
                 item.tcgcsv_unit_formatted = Some(m.unit_tcgcsv_formatted.clone());
             }
         }
 
-        let (unit_mkt, is_manual) = if let Some(&manual_val) = manual_overrides.get(&item.item_key) {
+        let (unit_mkt, is_manual) = if let Some(&manual_val) = manual_overrides.get(&item.item_key)
+        {
             (Some(manual_val), true)
         } else {
             (matched.and_then(|m| m.unit_market_eur), false)

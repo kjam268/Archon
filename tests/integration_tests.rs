@@ -1556,3 +1556,25 @@ async fn test_next_targets_crud() {
         .unwrap();
     assert_eq!(del_resp.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn test_manual_market_price_override_and_clear() {
+    let pool = init_db_pool("sqlite::memory:").await.unwrap();
+    let market = MarketPriceService::new(pool);
+
+    // Save manual price override
+    market
+        .save_manual_price_override("Display • The First Chapter", Some(550.0))
+        .await
+        .unwrap();
+    let map = market.load_manual_price_overrides().await.unwrap();
+    assert_eq!(map.get("display • the first chapter").copied(), Some(550.0));
+
+    // Clear manual price override
+    market
+        .save_manual_price_override("Display • The First Chapter", None)
+        .await
+        .unwrap();
+    let map_after = market.load_manual_price_overrides().await.unwrap();
+    assert!(map_after.is_empty());
+}

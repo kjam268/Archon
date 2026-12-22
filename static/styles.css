@@ -1587,6 +1587,99 @@ dialog.matcher-dialog::backdrop {
   text-decoration: line-through;
 }
 
+/* Portfolio 4-View Switcher & Treemap */
+.view-segmented {
+  display: inline-flex;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+  gap: 2px;
+}
+
+.view-seg-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.view-seg-btn:hover {
+  color: var(--text);
+}
+
+.view-seg-btn.active {
+  background: var(--accent);
+  color: #fff;
+}
+
+.treemap-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 180px;
+}
+
+.treemap-tile {
+  border-radius: var(--radius-sm);
+  padding: 14px 16px;
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 92px;
+  cursor: pointer;
+  border: none;
+  text-align: left;
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+
+.treemap-tile:hover {
+  transform: translateY(-2px);
+  filter: brightness(1.06);
+}
+
+.treemap-tile-label {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.treemap-tile-val {
+  font-size: 18px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.treemap-tile-sub {
+  font-size: 11px;
+  opacity: 0.88;
+}
+
+.stock-price-cols {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.stock-price-box {
+  text-align: right;
+  min-width: 108px;
+}
+
+.stock-price-kicker {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-soft);
+  font-weight: 600;
+}
+
 .sidebar-backdrop {
   position: fixed;
   inset: 0;
