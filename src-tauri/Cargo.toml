@@ -10,6 +10,10 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 kk-tcg-dashboard = { path = ".." }
 tauri = { version = "2", features = [] }
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

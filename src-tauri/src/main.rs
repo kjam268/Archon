@@ -1,10 +1,56 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use kk_tcg_dashboard::start_embedded_server;
+use serde::Serialize;
 use std::net::TcpStream;
 use std::time::Duration;
+use tauri_plugin_updater::UpdaterExt;
 use tracing::error;
 use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, Serialize)]
+struct UpdateCheckResult {
+    current_version: String,
+    available: bool,
+    version: Option<String>,
+    notes: Option<String>,
+}
+
+#[tauri::command]
+async fn check_for_update(app: tauri::AppHandle) -> Result<UpdateCheckResult, String> {
+    let current_version = app.package_info().version.to_string();
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    match updater.check().await {
+        Ok(Some(update)) => Ok(UpdateCheckResult {
+            current_version,
+            available: true,
+            version: Some(update.version),
+            notes: update.body,
+        }),
+        Ok(None) => Ok(UpdateCheckResult {
+            current_version,
+            available: false,
+            version: None,
+            notes: None,
+        }),
+        Err(e) => Err(format!("Could not check for updates: {e}")),
+    }
+}
+
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+        return Err("No update available.".to_string());
+    };
+
+    update
+        .download_and_install(|_chunk, _total| {}, || {})
+        .await
+        .map_err(|e| format!("Failed to install update: {e}"))?;
+
+    app.restart();
+}
 
 fn main() {
     let _ = dotenvy::dotenv();
@@ -43,6 +89,9 @@ fn main() {
     }
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .invoke_handler(tauri::generate_handler![check_for_update, install_update])
         .run(tauri::generate_context!())
         .expect("error while running Archon desktop application");
 }

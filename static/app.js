@@ -2144,6 +2144,58 @@ async function renderSettingsView(root) {
   );
   stack.appendChild(sheetCard);
 
+  // 3. Desktop Auto-Updater Card (shown when running in Tauri desktop app)
+  if (window.__TAURI__?.core?.invoke) {
+    const updateMsg = el('span', {
+      className: 'field-hint',
+      text: 'Checks GitHub Releases for signed macOS & Windows updates.',
+    });
+    const checkBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-secondary',
+      text: 'Check for Updates',
+      onClick: async () => {
+        checkBtn.disabled = true;
+        updateMsg.textContent = 'Checking GitHub Releases…';
+        try {
+          const res = await window.__TAURI__.core.invoke('check_for_update');
+          if (res.available) {
+            updateMsg.textContent = `Archon v${res.version} is available (current: v${res.current_version}).`;
+            showUpdateAvailableBanner(res);
+          } else {
+            updateMsg.textContent = `You are up to date (Archon v${res.current_version}).`;
+          }
+        } catch (err) {
+          updateMsg.textContent = String(err);
+        } finally {
+          checkBtn.disabled = false;
+        }
+      },
+    });
+
+    stack.appendChild(
+      el(
+        'section',
+        { className: 'card' },
+        el(
+          'div',
+          { className: 'card-header' },
+          el(
+            'div',
+            {},
+            el('h2', { className: 'card-title', text: 'Desktop App Updates' }),
+            el('p', {
+              className: 'card-subtitle',
+              text: 'Archon checks automatically on startup for new signed releases.',
+            })
+          ),
+          checkBtn
+        ),
+        updateMsg
+      )
+    );
+  }
+
   root.replaceChildren(stack);
 }
 
@@ -3003,6 +3055,43 @@ function initCardImageZoom() {
   document.addEventListener('scroll', hidePreview, true);
 }
 
+// --- Tauri Desktop Auto-Updater ---
+function showUpdateAvailableBanner(info) {
+  const installBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-primary btn-xs',
+    text: `Update to v${info.version} & Restart`,
+    onClick: async () => {
+      installBtn.disabled = true;
+      installBtn.textContent = 'Downloading & Installing…';
+      try {
+        await window.__TAURI__.core.invoke('install_update');
+      } catch (err) {
+        setBanner('error', `Update failed: ${err}`);
+        installBtn.disabled = false;
+        installBtn.textContent = `Update to v${info.version} & Restart`;
+      }
+    },
+  });
+  setBanner(
+    'info',
+    `A new version of Archon (v${info.version}) is available!`,
+    installBtn
+  );
+}
+
+async function checkForDesktopUpdateSilently() {
+  if (!window.__TAURI__?.core?.invoke) return;
+  try {
+    const res = await window.__TAURI__.core.invoke('check_for_update');
+    if (res?.available) {
+      showUpdateAvailableBanner(res);
+    }
+  } catch {
+    // Silent on startup if offline or no release published yet
+  }
+}
+
 async function init() {
   initBrandLogoFallback();
   initCardImageZoom();
@@ -3014,6 +3103,9 @@ async function init() {
   await refreshStatus();
   await refreshSidebarOverview();
   await renderCurrentRoute();
+
+  // Silently check for desktop app updates 2 seconds after launch
+  setTimeout(checkForDesktopUpdateSilently, 2000);
 
   // Periodically poll lightweight /api/status to reflect background auto-sync updates
   state.autoPollTimer = setInterval(async () => {
