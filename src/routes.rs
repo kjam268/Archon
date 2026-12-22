@@ -1,6 +1,6 @@
 use crate::dashboard::{
-    build_dashboard, build_worksheet_response, build_worksheets_overview, is_worksheet_editable,
-    resolve_worksheet,
+    build_analysis, build_dashboard, build_worksheet_response, build_worksheets_overview,
+    enrich_dashboard_stock_with_market, is_worksheet_editable, resolve_worksheet,
 };
 use crate::error::AppError;
 use crate::google_auth::GoogleAuthService;
@@ -9,9 +9,10 @@ use crate::market_prices::{
     RendementMarketResponse, SavePriceLinkRequest, StockValuationResponse,
 };
 use crate::models::{
-    AppendRowRequest, ConnectionStatus, DashboardResponse, SaveMappingRequest,
-    SaveSpreadsheetRequest, SpreadsheetConfig, SyncStatus, TestConnectionResponse,
-    UpdateRowRequest, WorksheetDataResponse, WorksheetsOverviewResponse,
+    AnalysisResponse, AppendRowRequest, ConnectionStatus, DashboardResponse, NextTarget,
+    RecordVersementRequest, SaveMappingRequest, SaveMarketOverrideRequest, SaveSpreadsheetRequest,
+    SpreadsheetConfig, SyncStatus, TestConnectionResponse, UpdateRowRequest, UpsertTargetRequest,
+    WorksheetDataResponse, WorksheetsOverviewResponse,
 };
 use crate::spreadsheet_config::{clamp_refresh_interval, extract_spreadsheet_id};
 use crate::sync_service::SyncService;
@@ -121,6 +122,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/worksheets/{name}/rows", post(append_worksheet_row))
         .route("/worksheets/{name}/rows/{row}", put(update_worksheet_row))
         .route("/dashboard", get(get_dashboard))
+        .route("/analyse", get(get_analysis))
+        .route("/mensuel/versement", post(record_versement))
+        .route("/targets", get(list_targets).post(create_target))
+        .route("/targets/{id}", put(update_target).delete(delete_target))
         // Online TCG market prices & Historique 2026 valuation (local cache only; never writes to Sheets)
         .route("/market/status", get(get_market_status))
         .route("/market/sync", post(start_market_sync))
@@ -128,6 +133,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/market/valuation", get(get_market_valuation))
         .route("/market/rendement", get(get_rendement_market))
         .route("/market/link", post(save_market_link))
+        .route("/market/override", post(save_market_override))
         .route("/market/links/export", get(export_market_links))
         .route("/market/links/import", post(import_market_links));
 
@@ -436,11 +442,86 @@ async fn get_dashboard(State(state): State<AppState>) -> Result<Json<DashboardRe
     let cfg = state.sync.get_config().await?;
     let status = state.sync.sync_status().await;
 
+    let mut dash = build_dashboard(&snapshot, &cfg.worksheet_mapping, status.is_stale);
+    let valuation = state
+        .market
+        .evaluate_historique_stock(&snapshot, &cfg.worksheet_mapping)
+        .await
+        .ok();
+    let manual_overrides = state
+        .market
+        .load_manual_price_overrides()
+        .await
+        .unwrap_or_default();
+    enrich_dashboard_stock_with_market(&mut dash, valuation.as_ref(), &manual_overrides);
+
+    Ok(Json(dash))
+}
+
+async fn get_analysis(State(state): State<AppState>) -> Result<Json<AnalysisResponse>, AppError> {
+    let snapshot = ensure_snapshot(&state).await?;
+    let cfg = state.sync.get_config().await?;
+    let status = state.sync.sync_status().await;
+    let valuation = state
+        .market
+        .evaluate_historique_stock(&snapshot, &cfg.worksheet_mapping)
+        .await
+        .ok();
+
+    Ok(Json(build_analysis(
+        &snapshot,
+        &cfg.worksheet_mapping,
+        valuation.as_ref(),
+        status.is_stale,
+    )))
+}
+
+async fn record_versement(
+    State(state): State<AppState>,
+    Json(payload): Json<RecordVersementRequest>,
+) -> Result<Json<DashboardResponse>, AppError> {
+    let snapshot = state
+        .sync
+        .record_mensuel_versement(
+            &payload.participant,
+            payload.amount_eur,
+            payload.month.as_deref(),
+        )
+        .await?;
+    let cfg = state.sync.get_config().await?;
+    let status = state.sync.sync_status().await;
     Ok(Json(build_dashboard(
         &snapshot,
         &cfg.worksheet_mapping,
         status.is_stale,
     )))
+}
+
+async fn list_targets(State(state): State<AppState>) -> Result<Json<Vec<NextTarget>>, AppError> {
+    Ok(Json(state.sync.list_targets().await?))
+}
+
+async fn create_target(
+    State(state): State<AppState>,
+    Json(payload): Json<UpsertTargetRequest>,
+) -> Result<Json<NextTarget>, AppError> {
+    Ok(Json(state.sync.create_target(&payload).await?))
+}
+
+async fn update_target(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(payload): Json<UpsertTargetRequest>,
+) -> Result<Json<NextTarget>, AppError> {
+    Ok(Json(state.sync.update_target(id, &payload).await?))
+}
+
+async fn delete_target(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<OkResponse>, AppError> {
+    state.sync.delete_target(id).await?;
+    Ok(Json(OkResponse { ok: true }))
 }
 
 async fn get_worksheet_data(
@@ -606,6 +687,17 @@ async fn save_market_link(
     Json(payload): Json<SavePriceLinkRequest>,
 ) -> Result<Json<OkResponse>, AppError> {
     state.market.save_price_link(&payload).await?;
+    Ok(Json(OkResponse { ok: true }))
+}
+
+async fn save_market_override(
+    State(state): State<AppState>,
+    Json(payload): Json<SaveMarketOverrideRequest>,
+) -> Result<Json<OkResponse>, AppError> {
+    state
+        .market
+        .save_manual_price_override(&payload.item_key, payload.unit_price_eur)
+        .await?;
     Ok(Json(OkResponse { ok: true }))
 }
 

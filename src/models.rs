@@ -2,16 +2,14 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Expected worksheets in the K&K TCG Google Sheets workbook.
+/// Expected worksheets in the Archon Google Sheets workbook.
 pub const EXPECTED_WORKSHEETS: &[(&str, &str)] = &[
     ("bilan", "Bilan"),
-    ("mensuel", "Mensuel"),
+    ("stock", "Stock"),
     ("achats", "Achats"),
     ("ventes", "Ventes"),
     ("frais", "Frais"),
     ("reglages", "Réglages"),
-    ("historique_2026", "Historique 2026"),
-    ("rendement", "Rendement"),
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,7 +50,7 @@ pub struct SaveMappingRequest {
 
 /// Worksheets allowed for Safe Write Mode (input sheets).
 /// Calculated/summary sheets (Bilan, Mensuel, Rendement, Réglages) remain strictly read-only.
-pub const EDITABLE_WORKSHEET_KEYS: &[&str] = &["achats", "ventes", "frais", "historique_2026"];
+pub const EDITABLE_WORKSHEET_KEYS: &[&str] = &["stock", "achats", "ventes", "frais"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectionStatus {
@@ -97,6 +95,9 @@ pub struct CellData {
     pub formatted: String,
     #[serde(default)]
     pub is_formula: bool,
+    /// Optional hyperlink URL extracted from Google Sheets cell hyperlink or `=HYPERLINK(...)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hyperlink: Option<String>,
 }
 
 impl CellData {
@@ -105,6 +106,7 @@ impl CellData {
             raw: CellValue::Empty,
             formatted: String::new(),
             is_formula: false,
+            hyperlink: None,
         }
     }
 
@@ -239,11 +241,142 @@ pub struct ChartSeries {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParticipantPaymentStatus {
+    pub name: String,
+    pub due_eur: f64,
+    pub due_formatted: String,
+    pub paid_eur: f64,
+    pub paid_formatted: String,
+    pub credit_eur: f64,
+    pub credit_formatted: String,
+    /// true when À verser <= 0 (green dot), false when still due (red dot).
+    pub is_paid: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CashSummaryCard {
+    pub label: String,
+    pub formatted_value: String,
+    pub numeric_value: Option<f64>,
+    pub subtitle: String,
+    pub tone: String, // "neutral", "positive", "negative", "accent", "warning"
+    pub details: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortfolioSlice {
+    pub label: String,
+    pub value_eur: f64,
+    pub formatted_value: String,
+    pub share_pct: f64,
+    pub item_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NextTarget {
+    pub id: i64,
+    pub title: String,
+    pub game: String,
+    pub target_type: String,
+    pub target_price_eur: Option<f64>,
+    pub target_price_formatted: String,
+    pub priority: String,
+    pub link_url: Option<String>,
+    pub notes: String,
+    pub status: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpsertTargetRequest {
+    pub title: String,
+    pub game: Option<String>,
+    pub target_type: Option<String>,
+    pub target_price_eur: Option<f64>,
+    pub priority: Option<String>,
+    pub link_url: Option<String>,
+    pub notes: Option<String>,
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RecordVersementRequest {
+    pub participant: String,
+    pub amount_eur: f64,
+    pub month: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WhatsNextItem {
+    pub category: String, // "payment", "upcoming", "control"
+    pub badge: String,
+    pub title: String,
+    pub detail: String,
+    pub amount: Option<String>,
+    pub route: String,
+    pub tone: String, // "warning", "info", "positive", "negative"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DashboardStockItem {
+    pub item_key: String,
+    pub name: String,
+    pub language: String,
+    pub quantity: String,
+    pub cardmarket_url: Option<String>,
+    pub unit_price: String,
+    pub edition: String,
+    pub stock_type: String,
+    pub game: String,
+    pub lot: String,
+    pub total_cost: String,
+    pub notes: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_url: Option<String>,
+    #[serde(default)]
+    pub unit_market_eur: Option<f64>,
+    #[serde(default)]
+    pub unit_market_formatted: String,
+    #[serde(default)]
+    pub total_market_eur: Option<f64>,
+    #[serde(default)]
+    pub total_market_formatted: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcgcsv_unit_formatted: Option<String>,
+    #[serde(default)]
+    pub is_manual_price: bool,
+    #[serde(default)]
+    pub price_trend: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SaveMarketOverrideRequest {
+    pub item_key: String,
+    /// Pass `null` to clear manual override and fall back to automatic TCGCSV (-20%) price.
+    pub unit_price_eur: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardResponse {
     pub spreadsheet_id: String,
     pub spreadsheet_title: String,
     pub synced_at: DateTime<Utc>,
     pub is_stale: bool,
+    pub active_period: Option<String>,
+    /// Section 1: Full-width Portfolio metrics & interactive composition slices.
+    pub portfolio: Vec<KpiCard>,
+    pub portfolio_by_game: Vec<PortfolioSlice>,
+    pub portfolio_by_type: Vec<PortfolioSlice>,
+    /// Section 2: Current Money in the bank, À verser (with per-participant red/green status), À venir.
+    pub bank_balance: CashSummaryCard,
+    pub a_verser: CashSummaryCard,
+    pub participant_statuses: Vec<ParticipantPaymentStatus>,
+    pub a_venir: CashSummaryCard,
+    /// Section 3: What's Next actionable list (pending payments, upcoming month, workbook checks).
+    pub whats_next: Vec<WhatsNextItem>,
+    /// Section 4: Stock list directly from the Stock worksheet.
+    pub stock_total_formatted: Option<String>,
+    pub stock_items: Vec<DashboardStockItem>,
     pub kpis: Vec<KpiCard>,
     pub bilan_items: Vec<KeyValueItem>,
     pub charts: Vec<ChartSeries>,
@@ -279,6 +412,67 @@ pub struct UpdateRowRequest {
     pub updates: HashMap<usize, String>,
     /// Previous formatted values for optimistic conflict detection.
     pub expected_values: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BreakdownBucket {
+    pub label: String,
+    pub item_count: usize,
+    pub total_quantity: f64,
+    pub cost_eur: f64,
+    pub cost_formatted: String,
+    pub share_pct: f64,
+    pub market_eur: Option<f64>,
+    pub market_formatted: String,
+    pub pnl_eur: Option<f64>,
+    pub pnl_formatted: String,
+    pub roi_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrendAssetItem {
+    pub name: String,
+    pub game: String,
+    pub stock_type: String,
+    pub language: String,
+    pub quantity: f64,
+    pub cost_eur: f64,
+    pub cost_formatted: String,
+    pub share_pct: f64,
+    pub market_eur: Option<f64>,
+    pub market_formatted: String,
+    pub tcgcsv_eur: Option<f64>,
+    pub tcgcsv_formatted: String,
+    pub pnl_eur: Option<f64>,
+    pub pnl_formatted: String,
+    pub roi_pct: Option<f64>,
+    pub image_url: Option<String>,
+    pub cardmarket_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalysisResponse {
+    pub synced_at: DateTime<Utc>,
+    pub is_stale: bool,
+    pub total_stock_cost_eur: f64,
+    pub total_stock_cost_formatted: String,
+    pub total_market_eur: f64,
+    pub total_market_formatted: String,
+    pub matched_cost_eur: f64,
+    pub matched_cost_formatted: String,
+    pub unrealized_pnl_eur: f64,
+    pub unrealized_pnl_formatted: String,
+    pub unrealized_roi_pct: Option<f64>,
+    pub matched_items: usize,
+    pub total_items: usize,
+    pub by_game: Vec<BreakdownBucket>,
+    pub by_type: Vec<BreakdownBucket>,
+    pub by_language: Vec<BreakdownBucket>,
+    pub by_channel: Vec<BreakdownBucket>,
+    pub charts: Vec<ChartSeries>,
+    pub top_gainers: Vec<TrendAssetItem>,
+    pub top_losers: Vec<TrendAssetItem>,
+    pub top_concentrations: Vec<TrendAssetItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

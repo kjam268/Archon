@@ -2,13 +2,11 @@
 
 const EXPECTED_TITLES = {
   bilan: 'Bilan',
-  mensuel: 'Mensuel',
+  stock: 'Stock',
   achats: 'Achats',
   ventes: 'Ventes',
   frais: 'Frais',
   reglages: 'Réglages',
-  historique_2026: 'Historique 2026',
-  rendement: 'Rendement',
 };
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -982,7 +980,7 @@ function renderDataTableCard({
         if (cell.raw.value < 0) classes.push('val-negative');
       }
 
-      const linkBtn = formatUrlLinkButton(text);
+      const linkBtn = formatUrlLinkButton(cell.hyperlink || text);
       tr.appendChild(
         linkBtn
           ? el(
@@ -1214,6 +1212,824 @@ function renderSetupRequired(reasonTitle, reasonText) {
   );
 }
 
+// --- Interactive Portfolio Donut Graph (Feature 2) ---
+const SLICE_COLORS = ['#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#f97316'];
+
+function renderPortfolioInteractiveCard(data, onSelectGame) {
+  let mode = 'game'; // 'game' | 'type'
+  const portfolioItems = data.portfolio?.length ? data.portfolio : data.kpis || [];
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const svgEl = (tag, attrs = {}, text = null) => {
+    const n = document.createElementNS(svgNS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+    if (text !== null) n.textContent = String(text);
+    return n;
+  };
+
+  const donutWrap = el('div', { className: 'donut-box' });
+
+  const modeGameBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-primary btn-xs',
+    text: 'By Game',
+    onClick: () => {
+      mode = 'game';
+      modeGameBtn.className = 'btn btn-primary btn-xs';
+      modeTypeBtn.className = 'btn btn-secondary btn-xs';
+      drawDonut();
+    },
+  });
+  const modeTypeBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-secondary btn-xs',
+    text: 'Sealed vs Singles',
+    onClick: () => {
+      mode = 'type';
+      modeTypeBtn.className = 'btn btn-primary btn-xs';
+      modeGameBtn.className = 'btn btn-secondary btn-xs';
+      drawDonut();
+    },
+  });
+
+  function drawDonut() {
+    const slices = mode === 'game' ? data.portfolio_by_game || [] : data.portfolio_by_type || [];
+    if (slices.length === 0) {
+      donutWrap.replaceChildren(
+        el('p', { className: 'card-subtitle', text: 'No stock composition data yet.' })
+      );
+      return;
+    }
+
+    const total = slices.reduce((acc, s) => acc + s.value_eur, 0) || 1;
+    const radius = 78;
+    const circumference = 2 * Math.PI * radius;
+    let offset = 0;
+
+    const svg = svgEl('svg', {
+      viewBox: '0 0 220 220',
+      class: 'donut-svg',
+      role: 'img',
+      'aria-label': 'Interactive portfolio composition graph',
+    });
+
+    const centerVal = svgEl(
+      'text',
+      {
+        x: '110',
+        y: '105',
+        'text-anchor': 'middle',
+        fill: 'currentColor',
+        'font-size': '17',
+        'font-weight': '800',
+      },
+      data.stock_total_formatted || `${total.toFixed(0)} €`
+    );
+    const centerLbl = svgEl(
+      'text',
+      {
+        x: '110',
+        y: '124',
+        'text-anchor': 'middle',
+        fill: 'currentColor',
+        'fill-opacity': '0.65',
+        'font-size': '11',
+      },
+      'Total Stock Value'
+    );
+    const centerSub = svgEl(
+      'text',
+      {
+        x: '110',
+        y: '140',
+        'text-anchor': 'middle',
+        fill: 'currentColor',
+        'fill-opacity': '0.55',
+        'font-size': '10.5',
+      },
+      mode === 'game' ? 'Click a game to filter' : 'Hover segments'
+    );
+
+    const legend = el('div', { className: 'donut-legend' });
+
+    slices.forEach((slice, idx) => {
+      const color = SLICE_COLORS[idx % SLICE_COLORS.length];
+      const frac = slice.value_eur / total;
+      const dashLen = Math.max(2, frac * circumference - 2);
+      const circle = svgEl('circle', {
+        cx: '110',
+        cy: '110',
+        r: String(radius),
+        fill: 'none',
+        stroke: color,
+        'stroke-width': '22',
+        'stroke-dasharray': `${dashLen} ${circumference}`,
+        'stroke-dashoffset': String(-offset),
+        transform: 'rotate(-90 110 110)',
+        class: 'donut-segment',
+      });
+      circle.appendChild(
+        svgEl('title', {}, `${slice.label}: ${slice.formatted_value} (${slice.share_pct.toFixed(1)}%)`)
+      );
+
+      const highlight = () => {
+        centerVal.textContent = slice.formatted_value;
+        centerLbl.textContent = slice.label;
+        centerSub.textContent = `${slice.share_pct.toFixed(1)}% · ${slice.item_count} lots`;
+        circle.classList.add('active');
+        chip.classList.add('active');
+      };
+      const reset = () => {
+        centerVal.textContent = data.stock_total_formatted || `${total.toFixed(0)} €`;
+        centerLbl.textContent = 'Total Stock Value';
+        centerSub.textContent = mode === 'game' ? 'Click a game to filter' : 'Hover segments';
+        circle.classList.remove('active');
+        chip.classList.remove('active');
+      };
+      const activate = () => {
+        if (mode === 'game' && onSelectGame) onSelectGame(slice.label);
+      };
+
+      const chip = el(
+        'button',
+        {
+          type: 'button',
+          className: 'legend-chip',
+          onMouseenter: highlight,
+          onMouseleave: reset,
+          onClick: activate,
+        },
+        el('span', { className: 'legend-swatch', style: `background:${color};` }),
+        `${slice.label} (${slice.share_pct.toFixed(0)}%)`
+      );
+
+      circle.addEventListener('mouseenter', highlight);
+      circle.addEventListener('mouseleave', reset);
+      circle.addEventListener('click', activate);
+
+      svg.appendChild(circle);
+      legend.appendChild(chip);
+      offset += frac * circumference;
+    });
+
+    svg.appendChild(centerVal);
+    svg.appendChild(centerLbl);
+    svg.appendChild(centerSub);
+    donutWrap.replaceChildren(svg, legend);
+  }
+
+  drawDonut();
+
+  return el(
+    'section',
+    { className: 'portfolio-banner' },
+    el(
+      'div',
+      { className: 'card-header', style: 'margin-bottom:14px;' },
+      el(
+        'div',
+        {},
+        el('h2', { className: 'card-title', text: 'Portfolio' }),
+        el('p', {
+          className: 'card-subtitle',
+          text: data.active_period
+            ? `Active period: ${data.active_period} · Interactive stock composition & live Bilan components`
+            : 'Interactive stock composition & live portfolio components',
+        })
+      ),
+      el(
+        'div',
+        { className: 'button-row' },
+        modeGameBtn,
+        modeTypeBtn,
+        el('a', { href: '#sheet/bilan', className: 'btn btn-secondary btn-xs', text: 'Open Bilan' })
+      )
+    ),
+    el(
+      'div',
+      { className: 'portfolio-layout' },
+      donutWrap,
+      portfolioItems.length > 0
+        ? el(
+            'div',
+            { className: 'portfolio-strip' },
+            ...portfolioItems.map((m) =>
+              el(
+                'div',
+                { className: `portfolio-metric tone-${m.tone}` },
+                el('span', { className: 'portfolio-metric-label', text: m.label }),
+                el('span', { className: 'portfolio-metric-value', text: m.formatted_value }),
+                el('span', { className: 'kpi-source', text: m.source_sheet })
+              )
+            )
+          )
+        : el('p', { className: 'card-subtitle', text: 'No portfolio metrics detected in Bilan yet.' })
+    )
+  );
+}
+
+// --- Interactive Versement Modal (Feature 3) ---
+function openVersementModal(participants, activePeriod, onSaved) {
+  const existing = document.getElementById('versement-dialog');
+  if (existing) existing.remove();
+
+  const loggedEmail = (state.status?.account_email || '').toLowerCase();
+  const names = participants.length
+    ? participants.map((p) => p.name)
+    : ['Kim', 'Kevin', 'Quentin', 'Etienne'];
+
+  const defaultName =
+    names.find((n) => loggedEmail.includes(n.toLowerCase())) ||
+    participants.find((p) => !p.is_paid)?.name ||
+    names[0];
+
+  const participantSelect = el(
+    'select',
+    { className: 'select' },
+    ...names.map((n) => el('option', { value: n, text: n, selected: n === defaultName }))
+  );
+
+  const selectedObj = participants.find((p) => p.name === defaultName);
+  const amountInput = el('input', {
+    type: 'number',
+    step: '0.01',
+    min: '0.01',
+    className: 'input',
+    value: selectedObj && selectedObj.due_eur > 0 ? selectedObj.due_eur.toFixed(2) : '',
+    placeholder: 'e.g. 250.00',
+    required: true,
+  });
+
+  participantSelect.addEventListener('change', () => {
+    const p = participants.find((x) => x.name === participantSelect.value);
+    if (p && p.due_eur > 0) amountInput.value = p.due_eur.toFixed(2);
+  });
+
+  const errorBox = el('div');
+  const submitBtn = el('button', {
+    type: 'submit',
+    className: 'btn btn-primary',
+    text: 'Add Versement to Google Sheets',
+  });
+
+  const form = el(
+    'form',
+    {
+      className: 'form-grid',
+      onSubmit: async (e) => {
+        e.preventDefault();
+        submitBtn.disabled = true;
+        errorBox.replaceChildren();
+        try {
+          await apiFetch('/api/mensuel/versement', {
+            method: 'POST',
+            body: {
+              participant: participantSelect.value,
+              amount_eur: Number(amountInput.value),
+              month: activePeriod || null,
+            },
+          });
+          dialog.close();
+          setBanner(
+            'success',
+            `Recorded ${Number(amountInput.value).toFixed(2)} € versement for ${participantSelect.value}.`
+          );
+          onSaved();
+        } catch (err) {
+          errorBox.replaceChildren(
+            el(
+              'div',
+              { className: 'banner banner-error', style: 'margin:0 0 12px 0;' },
+              el('span', { text: err.message })
+            )
+          );
+        } finally {
+          submitBtn.disabled = false;
+        }
+      },
+    },
+    errorBox,
+    el('div', { className: 'field' }, el('label', { text: 'Participant' }), participantSelect),
+    el(
+      'div',
+      { className: 'field' },
+      el('label', { text: `Amount to add (€) — ${activePeriod || 'Current Month'}` }),
+      amountInput,
+      el('span', {
+        className: 'field-hint',
+        text: 'Adds this amount to the participant’s Versé cell in Mensuel and updates Bilan automatically.',
+      })
+    ),
+    el(
+      'div',
+      { className: 'button-row' },
+      submitBtn,
+      el('button', {
+        type: 'button',
+        className: 'btn btn-secondary',
+        text: 'Cancel',
+        onClick: () => dialog.close(),
+      })
+    )
+  );
+
+  const dialog = el(
+    'dialog',
+    { id: 'versement-dialog', className: 'matcher-dialog' },
+    el(
+      'div',
+      { className: 'dialog-header' },
+      el(
+        'div',
+        {},
+        el('h3', { className: 'card-title', text: 'Record Versement (À verser)' }),
+        el('p', {
+          className: 'card-subtitle',
+          text: state.status?.account_email
+            ? `Signed in as ${state.status.account_email}`
+            : 'Updates Mensuel & Bilan via Safe Write Mode',
+        })
+      ),
+      el('button', {
+        type: 'button',
+        className: 'icon-btn',
+        'aria-label': 'Close',
+        text: '✕',
+        onClick: () => dialog.close(),
+      })
+    ),
+    el('div', { className: 'dialog-body' }, form)
+  );
+
+  dialog.addEventListener('click', (e) => {
+    if (e.target === dialog) dialog.close();
+  });
+  document.body.appendChild(dialog);
+  dialog.showModal();
+}
+
+// --- Editable "Next Target" Modal (Feature 4) ---
+function openNextTargetModal(existingTarget, onSaved) {
+  const prev = document.getElementById('target-dialog');
+  if (prev) prev.remove();
+
+  const isEdit = Boolean(existingTarget);
+  const titleInput = el('input', {
+    type: 'text',
+    className: 'input',
+    required: true,
+    value: existingTarget?.title || '',
+    placeholder: 'e.g. Luffy Gear 5 Manga, OP-09 Display Case…',
+  });
+  const gameSelect = el(
+    'select',
+    { className: 'select' },
+    ...['', 'One Piece', 'Lorcana', 'Pokémon', 'Riftbound', 'Dragon Ball Fusion World', 'Star Wars Unlimited', 'Other'].map(
+      (g) => el('option', { value: g, text: g || '— Select Game —', selected: (existingTarget?.game || '') === g })
+    )
+  );
+  const typeSelect = el(
+    'select',
+    { className: 'select' },
+    ...['Single', 'Scellé', 'Lot'].map((t) =>
+      el('option', { value: t, text: t, selected: (existingTarget?.target_type || 'Single') === t })
+    )
+  );
+  const prioritySelect = el(
+    'select',
+    { className: 'select' },
+    ...['High', 'Medium', 'Low'].map((p) =>
+      el('option', { value: p, text: p, selected: (existingTarget?.priority || 'Medium') === p })
+    )
+  );
+  const priceInput = el('input', {
+    type: 'number',
+    step: '0.01',
+    min: '0',
+    className: 'input',
+    value: existingTarget?.target_price_eur != null ? String(existingTarget.target_price_eur) : '',
+    placeholder: 'Target budget in € (optional)',
+  });
+  const linkInput = el('input', {
+    type: 'url',
+    className: 'input',
+    value: existingTarget?.link_url || '',
+    placeholder: 'https://www.cardmarket.com/... (optional)',
+  });
+  const notesInput = el('input', {
+    type: 'text',
+    className: 'input',
+    value: existingTarget?.notes || '',
+    placeholder: 'Condition, language, grading goal…',
+  });
+
+  const submitBtn = el('button', {
+    type: 'submit',
+    className: 'btn btn-primary',
+    text: isEdit ? 'Save Target' : 'Add Next Target',
+  });
+
+  const form = el(
+    'form',
+    {
+      className: 'form-grid',
+      onSubmit: async (e) => {
+        e.preventDefault();
+        submitBtn.disabled = true;
+        try {
+          const body = {
+            title: titleInput.value.trim(),
+            game: gameSelect.value,
+            target_type: typeSelect.value,
+            priority: prioritySelect.value,
+            target_price_eur: priceInput.value ? Number(priceInput.value) : null,
+            link_url: linkInput.value.trim() || null,
+            notes: notesInput.value.trim(),
+            status: existingTarget?.status || 'hunting',
+          };
+          if (isEdit) {
+            await apiFetch(`/api/targets/${existingTarget.id}`, { method: 'PUT', body });
+          } else {
+            await apiFetch('/api/targets', { method: 'POST', body });
+          }
+          dialog.close();
+          onSaved();
+        } catch (err) {
+          setBanner('error', err.message);
+        } finally {
+          submitBtn.disabled = false;
+        }
+      },
+    },
+    el('div', { className: 'field' }, el('label', { text: 'Chase Card / Item / Lot Name' }), titleInput),
+    el('div', { className: 'field' }, el('label', { text: 'Game' }), gameSelect),
+    el('div', { className: 'field' }, el('label', { text: 'Type' }), typeSelect),
+    el('div', { className: 'field' }, el('label', { text: 'Priority' }), prioritySelect),
+    el('div', { className: 'field' }, el('label', { text: 'Target Price (€)' }), priceInput),
+    el('div', { className: 'field' }, el('label', { text: 'Cardmarket / TCGplayer Link' }), linkInput),
+    el('div', { className: 'field' }, el('label', { text: 'Notes' }), notesInput),
+    el(
+      'div',
+      { className: 'button-row' },
+      submitBtn,
+      el('button', {
+        type: 'button',
+        className: 'btn btn-secondary',
+        text: 'Cancel',
+        onClick: () => dialog.close(),
+      })
+    )
+  );
+
+  const dialog = el(
+    'dialog',
+    { id: 'target-dialog', className: 'matcher-dialog' },
+    el(
+      'div',
+      { className: 'dialog-header' },
+      el('h3', { className: 'card-title', text: isEdit ? 'Edit Next Target' : 'Add Next Target' }),
+      el('button', {
+        type: 'button',
+        className: 'icon-btn',
+        'aria-label': 'Close',
+        text: '✕',
+        onClick: () => dialog.close(),
+      })
+    ),
+    el('div', { className: 'dialog-body' }, form)
+  );
+  dialog.addEventListener('click', (e) => {
+    if (e.target === dialog) dialog.close();
+  });
+  document.body.appendChild(dialog);
+  dialog.showModal();
+}
+
+// --- Radial Concept Word Map for Frais (Feature 1) ---
+function categorizeExpense(motif, type, notes) {
+  const txt = normalizeHeaderName(`${motif} ${type} ${notes}`);
+  if (txt.includes('grad') || txt.includes('psa') || txt.includes('bgs') || txt.includes('beckett') || txt.includes('cgc') || txt.includes('pca')) {
+    return 'Grading';
+  }
+  if (txt.includes('port') || txt.includes('livraison') || txt.includes('expedition') || txt.includes('envoi') || txt.includes('colis') || txt.includes('ship')) {
+    return 'Shipping & Logistics';
+  }
+  if (txt.includes('avance') || txt.includes('partage') || txt.includes('commun') || txt.includes('rembours')) {
+    return 'Advances & Shared';
+  }
+  if (txt.includes('sleeve') || txt.includes('topload') || txt.includes('binder') || txt.includes('fourniture') || txt.includes('protec') || txt.includes('materiel')) {
+    return 'Supplies & Gear';
+  }
+  if (txt.includes('commission') || txt.includes('frais') || txt.includes('banque') || txt.includes('tva') || txt.includes('douane') || txt.includes('tax')) {
+    return 'Platform & Fees';
+  }
+  return 'Other Costs';
+}
+
+function renderFraisWordMapCard(columns, rows, onSelectCategory) {
+  const findCol = (keys) =>
+    columns.find((c) => keys.some((k) => normalizeHeaderName(c.name).includes(k)))?.index;
+
+  const dateCol = findCol(['date']) ?? 0;
+  const motifCol = findCol(['motif']) ?? 1;
+  const amountCol = findCol(['montant']) ?? 2;
+  const payeurCol = findCol(['payeur']) ?? 3;
+  const typeCol = findCol(['type']) ?? 5;
+  const notesCol = findCol(['notes']) ?? 6;
+
+  const now = new Date();
+  const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const monthKeys = new Set();
+  const parsedRows = rows.map((r) => {
+    const dStr = (r[dateCol]?.formatted || '').trim();
+    let mKey = '';
+    const m1 = dStr.match(/^(\d{2})[/-](\d{2})[/-](\d{4})/);
+    const m2 = dStr.match(/^(\d{4})[/-](\d{2})[/-](\d{2})/);
+    if (m1) mKey = `${m1[3]}-${m1[2]}`;
+    else if (m2) mKey = `${m2[1]}-${m2[2]}`;
+    if (mKey) monthKeys.add(mKey);
+
+    const motif = (r[motifCol]?.formatted || '').trim() || 'Expense';
+    const type = (r[typeCol]?.formatted || '').trim();
+    const notes = (r[notesCol]?.formatted || '').trim();
+    const payeur = (r[payeurCol]?.formatted || '').trim();
+    const amount = r[amountCol]?.raw?.kind === 'number' ? r[amountCol].raw.value : 0;
+    const category = categorizeExpense(motif, type, notes);
+    return { mKey, motif, type, notes, payeur, amount, category };
+  });
+
+  const sortedMonths = [...monthKeys].sort().reverse();
+  let selectedMonth = monthKeys.has(currentMonthKey) ? currentMonthKey : 'all';
+  let activeCategory = null;
+
+  const monthSelect = el(
+    'select',
+    { className: 'select', 'aria-label': 'Filter cost map by month' },
+    el('option', {
+      value: 'all',
+      text: `All Recorded Costs (${parsedRows.length})`,
+      selected: selectedMonth === 'all',
+    }),
+    ...sortedMonths.map((m) =>
+      el('option', {
+        value: m,
+        text: m === currentMonthKey ? `${m} (Current Month)` : m,
+        selected: selectedMonth === m,
+      })
+    )
+  );
+
+  const mapHost = el('div', { className: 'wordmap-container' });
+
+  const CATEGORY_PALETTE = {
+    Grading: { color: '#3b8299', side: 'left', slot: 0 },
+    'Shipping & Logistics': { color: '#e06c50', side: 'right', slot: 0 },
+    'Advances & Shared': { color: '#d99b26', side: 'right', slot: 1 },
+    'Supplies & Gear': { color: '#4b8b5b', side: 'right', slot: 2 },
+    'Platform & Fees': { color: '#6e5fa8', side: 'left', slot: 2 },
+    'Other Costs': { color: '#c76b4c', side: 'left', slot: 1 },
+  };
+
+  function drawWordMap() {
+    const filtered =
+      selectedMonth === 'all'
+        ? parsedRows
+        : parsedRows.filter((r) => r.mKey === selectedMonth);
+
+    const groups = new Map();
+    let grandTotal = 0;
+    for (const r of filtered) {
+      grandTotal += r.amount;
+      if (!groups.has(r.category)) {
+        groups.set(r.category, { total: 0, count: 0, leaves: new Map() });
+      }
+      const g = groups.get(r.category);
+      g.total += r.amount;
+      g.count += 1;
+      const leafLabel = r.motif + (r.payeur ? ` (${r.payeur})` : '');
+      g.leaves.set(leafLabel, (g.leaves.get(leafLabel) || 0) + r.amount);
+    }
+
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svgEl = (tag, attrs = {}, text = null) => {
+      const n = document.createElementNS(svgNS, tag);
+      for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+      if (text !== null) n.textContent = String(text);
+      return n;
+    };
+
+    const W = 1040;
+    const H = 480;
+    const cx = W / 2;
+    const cy = H / 2;
+    const svg = svgEl('svg', {
+      viewBox: `0 0 ${W} ${H}`,
+      class: 'wordmap-svg',
+      role: 'img',
+      'aria-label': 'Concept Word Map of Frais Costs',
+    });
+
+    const slotY = [95, 240, 385];
+    const allCats = Object.keys(CATEGORY_PALETTE);
+
+    for (const catName of allCats) {
+      const meta = CATEGORY_PALETTE[catName];
+      const info = groups.get(catName) || { total: 0, count: 0, leaves: new Map() };
+      const isLeft = meta.side === 'left';
+      const nx = isLeft ? 285 : 755;
+      const ny = slotY[meta.slot];
+      const isDimmed = (activeCategory && activeCategory !== catName) || info.count === 0;
+
+      const branchG = svgEl('g', {
+        class: `wm-branch${isDimmed ? ' wm-dimmed' : ''}`,
+      });
+
+      const ctrl1x = isLeft ? cx - 90 : cx + 90;
+      const ctrl2x = isLeft ? nx + 90 : nx - 90;
+      branchG.appendChild(
+        svgEl('path', {
+          d: `M ${cx} ${cy} C ${ctrl1x} ${cy}, ${ctrl2x} ${ny}, ${nx} ${ny}`,
+          fill: 'none',
+          stroke: meta.color,
+          'stroke-width': info.count > 0 ? '6' : '2.5',
+          'stroke-opacity': info.count > 0 ? '0.85' : '0.35',
+          'stroke-linecap': 'round',
+        })
+      );
+
+      const topLeaves = [...info.leaves.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3);
+      const leafOffsets = topLeaves.length === 1 ? [0] : topLeaves.length === 2 ? [-26, 26] : [-38, 0, 38];
+
+      topLeaves.forEach(([leafName, leafAmt], lIdx) => {
+        const lx = isLeft ? 155 : 885;
+        const ly = ny + leafOffsets[lIdx];
+        const edgeX = isLeft ? nx - 78 : nx + 78;
+        branchG.appendChild(
+          svgEl('path', {
+            d: `M ${edgeX} ${ny} C ${(edgeX + lx) / 2} ${ny}, ${(edgeX + lx) / 2} ${ly}, ${lx} ${ly}`,
+            fill: 'none',
+            stroke: meta.color,
+            'stroke-width': '2',
+            'stroke-opacity': '0.7',
+          })
+        );
+        const shortLeaf = leafName.length > 22 ? `${leafName.slice(0, 21)}…` : leafName;
+        branchG.appendChild(
+          svgEl(
+            'text',
+            {
+              x: isLeft ? lx - 8 : lx + 8,
+              y: ly + 4,
+              'text-anchor': isLeft ? 'end' : 'start',
+              fill: 'currentColor',
+              'font-size': '11.5',
+              'font-weight': '600',
+            },
+            `${shortLeaf} · ${leafAmt.toFixed(0)}€`
+          )
+        );
+      });
+
+      branchG.appendChild(
+        svgEl('rect', {
+          x: nx - 78,
+          y: ny - 26,
+          width: '156',
+          height: '52',
+          rx: '12',
+          fill: meta.color,
+        })
+      );
+      branchG.appendChild(
+        svgEl(
+          'text',
+          {
+            x: nx,
+            y: ny - 4,
+            'text-anchor': 'middle',
+            fill: '#ffffff',
+            'font-size': '12.5',
+            'font-weight': '700',
+          },
+          catName
+        )
+      );
+      branchG.appendChild(
+        svgEl(
+          'text',
+          {
+            x: nx,
+            y: ny + 15,
+            'text-anchor': 'middle',
+            fill: '#ffffff',
+            'fill-opacity': '0.9',
+            'font-size': '11.5',
+          },
+          info.count > 0 ? `${info.total.toFixed(2)} € (${info.count})` : '0,00 €'
+        )
+      );
+
+      branchG.addEventListener('click', () => {
+        activeCategory = activeCategory === catName ? null : catName;
+        drawWordMap();
+        onSelectCategory?.(activeCategory);
+      });
+      svg.appendChild(branchG);
+    }
+
+    const hubG = svgEl('g', { style: 'cursor:pointer;' });
+    hubG.appendChild(
+      svgEl('circle', {
+        cx,
+        cy,
+        r: '76',
+        fill: 'var(--surface)',
+        stroke: '#d99b26',
+        'stroke-width': '5',
+      })
+    );
+    hubG.appendChild(
+      svgEl(
+        'text',
+        {
+          x: cx,
+          y: cy - 12,
+          'text-anchor': 'middle',
+          fill: 'currentColor',
+          'font-size': '20',
+          'font-weight': '800',
+          'letter-spacing': '0.06em',
+        },
+        'COSTS'
+      )
+    );
+    hubG.appendChild(
+      svgEl(
+        'text',
+        {
+          x: cx,
+          y: cy + 14,
+          'text-anchor': 'middle',
+          fill: 'var(--accent)',
+          'font-size': '16',
+          'font-weight': '700',
+        },
+        `${grandTotal.toFixed(2)} €`
+      )
+    );
+    hubG.appendChild(
+      svgEl(
+        'text',
+        {
+          x: cx,
+          y: cy + 34,
+          'text-anchor': 'middle',
+          fill: 'currentColor',
+          'fill-opacity': '0.6',
+          'font-size': '10.5',
+        },
+        selectedMonth === 'all' ? `${filtered.length} entries` : selectedMonth
+      )
+    );
+    hubG.addEventListener('click', () => {
+      activeCategory = null;
+      drawWordMap();
+      onSelectCategory?.(null);
+    });
+    svg.appendChild(hubG);
+
+    mapHost.replaceChildren(svg);
+  }
+
+  monthSelect.addEventListener('change', () => {
+    selectedMonth = monthSelect.value;
+    drawWordMap();
+  });
+
+  drawWordMap();
+
+  return el(
+    'section',
+    { className: 'card' },
+    el(
+      'div',
+      { className: 'card-header' },
+      el(
+        'div',
+        {},
+        el('h2', { className: 'card-title', text: 'Concept Word Map — Costs Breakdown' }),
+        el('p', {
+          className: 'card-subtitle',
+          text: 'Organized by cost category. Click any branch to highlight, or click COSTS to reset.',
+        })
+      ),
+      monthSelect
+    ),
+    mapHost
+  );
+}
+
 // --- Views ---
 async function renderDashboardView(root) {
   document.getElementById('page-title').textContent = 'Dashboard';
@@ -1222,7 +2038,7 @@ async function renderDashboardView(root) {
     root.replaceChildren(
       renderSetupRequired(
         'Connect your Google Account',
-        'Authorize read-only access to your private Archon Google Sheets workbook to view your financial dashboard.'
+        'Authorize access to your private Archon Google Sheets workbook to view your financial dashboard.'
       )
     );
     return;
@@ -1240,14 +2056,17 @@ async function renderDashboardView(root) {
   root.replaceChildren(el('div', { className: 'card', text: 'Loading dashboard data…' }));
 
   try {
-    const data = await apiFetch('/api/dashboard');
-    const frag = document.createDocumentFragment();
+    const [data, targets] = await Promise.all([
+      apiFetch('/api/dashboard'),
+      apiFetch('/api/targets').catch(() => []),
+    ]);
+    const stack = el('div', { className: 'section-stack' });
 
     if (data.missing_worksheets.length > 0) {
-      frag.appendChild(
+      stack.appendChild(
         el(
           'div',
-          { className: 'banner banner-warning', style: 'margin:0 0 18px 0;' },
+          { className: 'banner banner-warning', style: 'margin:0;' },
           el('span', {
             text: `Some expected worksheets were not found: ${data.missing_worksheets.join(', ')}. You can map renamed sheets in Workbook Explorer.`,
           }),
@@ -1256,81 +2075,421 @@ async function renderDashboardView(root) {
       );
     }
 
-    if (data.kpis.length > 0) {
-      const kpiGrid = el(
+    const stockItems = data.stock_items || [];
+    const games = [...new Set(stockItems.map((s) => s.game).filter(Boolean))].sort(collator.compare);
+    const stockTypes = [...new Set(stockItems.map((s) => s.stock_type).filter(Boolean))].sort(
+      collator.compare
+    );
+    const stockSearch = el('input', {
+      type: 'search',
+      className: 'input search-input',
+      placeholder: 'Search stock by name, edition, lot…',
+    });
+    const gameSelect = el(
+      'select',
+      { className: 'select', 'aria-label': 'Filter stock by game' },
+      el('option', { value: '', text: 'All Games' }),
+      ...games.map((g) => el('option', { value: g, text: g }))
+    );
+    const typeSelect = el(
+      'select',
+      { className: 'select', 'aria-label': 'Filter stock by type' },
+      el('option', { value: '', text: 'All Types' }),
+      ...stockTypes.map((t) => el('option', { value: t, text: t }))
+    );
+
+    // 1. PORTFOLIO (Full-width interactive graph + components)
+    stack.appendChild(
+      renderPortfolioInteractiveCard(data, (selectedGame) => {
+        gameSelect.value = gameSelect.value === selectedGame ? '' : selectedGame;
+        gameSelect.dispatchEvent(new Event('change'));
+        stockSearch.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      })
+    );
+
+    // 2. "Current Money in the bank", Interactive "À verser" (Red/Green dots + Add Versement), "À venir"
+    const participants = data.participant_statuses || [];
+    const aVerserCard = el(
+      'div',
+      { className: `cash-card tone-${data.a_verser?.tone || 'warning'}` },
+      el(
         'div',
-        { className: 'kpi-grid' },
-        ...data.kpis.map((k) =>
-          el(
+        { style: 'display:flex; align-items:center; justify-content:space-between; gap:8px;' },
+        el('span', { className: 'kpi-label', text: data.a_verser?.label || 'À verser' }),
+        state.status?.write_enabled
+          ? el('button', {
+              type: 'button',
+              className: 'btn btn-primary btn-xs',
+              text: '+ Add Versement',
+              onClick: () =>
+                openVersementModal(participants, data.active_period, () => {
+                  renderDashboardView(root);
+                }),
+            })
+          : el('a', {
+              href: '#settings',
+              className: 'btn btn-secondary btn-xs',
+              text: 'Reconnect to Pay',
+            })
+      ),
+      el('span', { className: 'cash-card-value', text: data.a_verser?.formatted_value || '—' }),
+      el('span', { className: 'card-subtitle', text: data.a_verser?.subtitle || '' }),
+      participants.length > 0
+        ? el(
             'div',
-            { className: `kpi-card tone-${k.tone}` },
-            el('span', { className: 'kpi-label', text: k.label }),
-            el('span', { className: 'kpi-value', text: k.formatted_value }),
-            el('span', { className: 'kpi-source', text: `Source: ${k.source_sheet}` })
-          )
-        )
-      );
-      frag.appendChild(kpiGrid);
-    } else {
-      frag.appendChild(
-        el(
-          'div',
-          { className: 'card', style: 'margin-bottom:20px;' },
-          el('h2', { className: 'card-title', text: 'No Bilan KPIs detected yet' }),
-          el('p', {
-            className: 'card-subtitle',
-            text: 'Inspect your workbook structure in Workbook Explorer to verify the Bilan worksheet name and layout.',
-          })
-        )
-      );
-    }
-
-    if (data.charts.length > 0) {
-      frag.appendChild(
-        el('div', { className: 'charts-grid' }, ...data.charts.map(renderChartCard))
-      );
-    }
-
-    if (data.bilan_items.length > 0) {
-      frag.appendChild(
-        el(
-          'section',
-          { className: 'card' },
-          el(
-            'div',
-            { className: 'card-header' },
-            el(
-              'div',
-              {},
-              el('h2', { className: 'card-title', text: 'Bilan Summary' }),
-              el('p', {
-                className: 'card-subtitle',
-                text: 'Exact calculated values retrieved from Google Sheets',
-              })
-            ),
-            el('a', { href: '#sheet/bilan', className: 'btn btn-secondary', text: 'Open Bilan' })
-          ),
-          el(
-            'div',
-            { className: 'kv-grid' },
-            ...data.bilan_items.map((item) =>
+            { className: 'participant-status-list' },
+            ...participants.map((p) =>
               el(
                 'div',
-                { className: 'kv-item' },
-                el('span', { className: 'kv-label', text: item.label }),
-                el('span', { className: 'kv-val', text: item.value.formatted || '—' })
+                { className: 'participant-status-row' },
+                el(
+                  'span',
+                  { className: 'participant-status-left' },
+                  el('span', {
+                    className: `pay-dot ${p.is_paid ? 'pay-dot-paid' : 'pay-dot-unpaid'}`,
+                    title: p.is_paid ? 'Versement done' : 'Versement pending',
+                  }),
+                  p.name
+                ),
+                el('span', {
+                  className: p.is_paid ? 'val-positive' : 'val-negative',
+                  text: p.is_paid ? 'Done' : p.due_formatted,
+                })
               )
             )
           )
+        : null
+    );
+
+    const renderSimpleCashCard = (c) =>
+      el(
+        'div',
+        { className: `cash-card tone-${c.tone}` },
+        el('span', { className: 'kpi-label', text: c.label }),
+        el('span', { className: 'cash-card-value', text: c.formatted_value }),
+        el('span', { className: 'card-subtitle', text: c.subtitle }),
+        c.details?.length
+          ? el(
+              'div',
+              { className: 'cash-details-list' },
+              ...c.details.map((d) => el('span', { className: 'cash-detail-chip', text: d }))
+            )
+          : null
+      );
+
+    stack.appendChild(
+      el(
+        'section',
+        { className: 'cash-trio-grid' },
+        data.bank_balance ? renderSimpleCashCard(data.bank_balance) : null,
+        aVerserCard,
+        data.a_venir ? renderSimpleCashCard(data.a_venir) : null
+      )
+    );
+
+    // 3. "What's next"
+    stack.appendChild(
+      el(
+        'section',
+        { className: 'card' },
+        el(
+          'div',
+          { className: 'card-header' },
+          el(
+            'div',
+            {},
+            el('h2', { className: 'card-title', text: "What's next" }),
+            el('p', {
+              className: 'card-subtitle',
+              text: 'Pending contributions, upcoming monthly schedule, and workbook checks',
+            })
+          )
+        ),
+        data.whats_next?.length
+          ? el(
+              'ul',
+              { className: 'dash-list' },
+              ...data.whats_next.map((item) => {
+                const pillClass =
+                  item.tone === 'warning'
+                    ? 'pill-missing'
+                    : item.tone === 'positive'
+                      ? 'pill-found'
+                      : 'pill-mapped';
+                return el(
+                  'li',
+                  { className: 'dash-list-item' },
+                  el(
+                    'div',
+                    { className: 'dash-list-main' },
+                    el('span', { className: `pill ${pillClass}`, text: item.badge }),
+                    el(
+                      'div',
+                      { className: 'dash-list-text' },
+                      el('span', { className: 'dash-list-title', text: item.title }),
+                      el('span', { className: 'dash-list-sub', text: item.detail })
+                    )
+                  ),
+                  el(
+                    'div',
+                    { className: 'dash-list-right' },
+                    item.amount
+                      ? el('span', { className: 'dash-list-amount', text: item.amount })
+                      : null,
+                    el('a', { href: item.route, className: 'btn btn-secondary btn-xs', text: 'View' })
+                  )
+                );
+              })
+            )
+          : el('p', { className: 'card-subtitle', text: 'All caught up — no pending items detected.' })
+      )
+    );
+
+    // 4. "Next Target" (editable chase cards / items / lots)
+    stack.appendChild(
+      el(
+        'section',
+        { className: 'card' },
+        el(
+          'div',
+          { className: 'card-header' },
+          el(
+            'div',
+            {},
+            el('h2', { className: 'card-title', text: 'Next Target' }),
+            el('p', {
+              className: 'card-subtitle',
+              text: 'Editable watchlist of your next chase card, sealed item, or lot to acquire',
+            })
+          ),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-primary btn-xs',
+            text: '+ Add Target',
+            onClick: () =>
+              openNextTargetModal(null, () => {
+                renderDashboardView(root);
+              }),
+          })
+        ),
+        targets.length === 0
+          ? el('p', {
+              className: 'card-subtitle',
+              text: 'No chase targets yet. Click "+ Add Target" to track your next card, display, or lot.',
+            })
+          : el(
+              'ul',
+              { className: 'dash-list' },
+              ...targets.map((t) => {
+                const prioClass =
+                  t.priority === 'High'
+                    ? 'pill-high'
+                    : t.priority === 'Low'
+                      ? 'pill-low'
+                      : 'pill-medium';
+                const linkBtn = t.link_url ? formatUrlLinkButton(t.link_url) : null;
+                const isDone = t.status === 'acquired';
+
+                return el(
+                  'li',
+                  { className: 'dash-list-item' },
+                  el(
+                    'div',
+                    { className: 'dash-list-main' },
+                    el('span', { className: `pill ${prioClass}`, text: t.priority }),
+                    el(
+                      'div',
+                      { className: 'dash-list-text' },
+                      el('span', {
+                        className: `dash-list-title${isDone ? ' target-acquired' : ''}`,
+                        text: t.title,
+                      }),
+                      el('span', {
+                        className: 'dash-list-sub',
+                        text: [t.game, t.target_type, t.notes].filter(Boolean).join(' · ') || 'Target',
+                      })
+                    )
+                  ),
+                  el(
+                    'div',
+                    { className: 'dash-list-right' },
+                    linkBtn,
+                    t.target_price_eur != null
+                      ? el('span', { className: 'dash-list-amount', text: t.target_price_formatted })
+                      : null,
+                    el('button', {
+                      type: 'button',
+                      className: 'btn btn-secondary btn-xs',
+                      text: isDone ? 'Reopen' : 'Got it',
+                      onClick: async () => {
+                        await apiFetch(`/api/targets/${t.id}`, {
+                          method: 'PUT',
+                          body: {
+                            title: t.title,
+                            game: t.game,
+                            target_type: t.target_type,
+                            target_price_eur: t.target_price_eur,
+                            priority: t.priority,
+                            link_url: t.link_url,
+                            notes: t.notes,
+                            status: isDone ? 'hunting' : 'acquired',
+                          },
+                        });
+                        renderDashboardView(root);
+                      },
+                    }),
+                    el('button', {
+                      type: 'button',
+                      className: 'btn btn-secondary btn-xs',
+                      text: 'Edit',
+                      onClick: () =>
+                        openNextTargetModal(t, () => {
+                          renderDashboardView(root);
+                        }),
+                    }),
+                    el('button', {
+                      type: 'button',
+                      className: 'btn btn-danger btn-xs',
+                      text: '✕',
+                      'aria-label': `Delete ${t.title}`,
+                      onClick: async () => {
+                        await apiFetch(`/api/targets/${t.id}`, { method: 'DELETE' });
+                        renderDashboardView(root);
+                      },
+                    })
+                  )
+                );
+              })
+            )
+      )
+    );
+
+    // 5. "Stock" in a list format
+    const stockCountEl = el('span', { className: 'row-count', text: `${stockItems.length} items` });
+    const stockListEl = el('ul', { className: 'dash-list' });
+
+    const stockRowEls = stockItems.map((item) => {
+      const linkBtn = item.cardmarket_url ? formatUrlLinkButton(item.cardmarket_url) : null;
+      const metaPills = [
+        item.game && el('span', { className: 'pill pill-mapped', text: item.game }),
+        item.stock_type && el('span', { className: 'cash-detail-chip', text: item.stock_type }),
+        item.language && el('span', { className: 'cash-detail-chip', text: item.language }),
+        item.lot && el('span', { className: 'cash-detail-chip mono', text: item.lot }),
+      ].filter(Boolean);
+
+      const li = el(
+        'li',
+        { className: 'dash-list-item' },
+        el(
+          'div',
+          { className: 'dash-list-main' },
+          el(
+            'div',
+            { className: 'dash-list-text' },
+            el('span', { className: 'dash-list-title', text: item.name }),
+            item.edition
+              ? el('span', { className: 'dash-list-sub', text: item.edition })
+              : null,
+            metaPills.length ? el('div', { className: 'stock-meta-pills' }, ...metaPills) : null
+          )
+        ),
+        el(
+          'div',
+          { className: 'dash-list-right' },
+          linkBtn,
+          el(
+            'div',
+            { style: 'text-align:right;' },
+            el('div', {
+              className: 'dash-list-amount',
+              text: item.total_cost || item.unit_price || '—',
+            }),
+            el('div', {
+              className: 'dash-list-sub',
+              text: `Qty: ${item.quantity}${item.unit_price ? ` · ${item.unit_price}/u` : ''}`,
+            })
+          )
         )
       );
+      stockListEl.appendChild(li);
+      return { li, item };
+    });
+
+    function filterStockList() {
+      const q = stockSearch.value.trim().toLowerCase();
+      const g = gameSelect.value;
+      const t = typeSelect.value;
+      let visible = 0;
+      for (const { li, item } of stockRowEls) {
+        const matchQ =
+          !q ||
+          item.name.toLowerCase().includes(q) ||
+          item.edition.toLowerCase().includes(q) ||
+          item.lot.toLowerCase().includes(q) ||
+          item.game.toLowerCase().includes(q);
+        const matchG = !g || item.game === g;
+        const matchT = !t || item.stock_type === t;
+        const show = matchQ && matchG && matchT;
+        li.hidden = !show;
+        if (show) visible++;
+      }
+      stockCountEl.textContent =
+        visible === stockItems.length
+          ? `${stockItems.length} items`
+          : `Showing ${visible} of ${stockItems.length} items`;
     }
 
-    root.replaceChildren(frag);
-  } catch (err) {
-    root.replaceChildren(
-      renderSetupRequired('Could not load Dashboard', err.message)
+    stockSearch.addEventListener('input', filterStockList);
+    gameSelect.addEventListener('change', filterStockList);
+    typeSelect.addEventListener('change', filterStockList);
+
+    stack.appendChild(
+      el(
+        'section',
+        { className: 'card' },
+        el(
+          'div',
+          { className: 'card-header' },
+          el(
+            'div',
+            {},
+            el('h2', {
+              className: 'card-title',
+              text: data.stock_total_formatted
+                ? `Stock (${data.stock_total_formatted})`
+                : 'Stock',
+            }),
+            el('p', {
+              className: 'card-subtitle',
+              text: 'Current inventory of cards & sealed products from the Stock sheet',
+            })
+          ),
+          el(
+            'div',
+            { className: 'button-row' },
+            el('a', { href: '#market', className: 'btn btn-secondary btn-xs', text: 'Live EUR Valuation' }),
+            el('a', { href: '#sheet/stock', className: 'btn btn-primary btn-xs', text: 'Open Stock Sheet' })
+          )
+        ),
+        stockItems.length > 0
+          ? el(
+              'div',
+              {},
+              el(
+                'div',
+                { className: 'table-toolbar' },
+                el('div', { className: 'toolbar-controls' }, stockSearch, gameSelect, typeSelect),
+                stockCountEl
+              ),
+              el('div', { className: 'stock-list-scroll' }, stockListEl)
+            )
+          : el('p', { className: 'card-subtitle', text: 'No items found in the Stock worksheet yet.' })
+      )
     );
+
+    root.replaceChildren(stack);
+  } catch (err) {
+    root.replaceChildren(renderSetupRequired('Could not load Dashboard', err.message));
   }
 }
 
@@ -1357,8 +2516,154 @@ async function renderWorksheetView(root, sheetKey) {
 
     const stack = el('div', { className: 'section-stack' });
 
-    // For summary sheets like Bilan or Réglages, display key-value cards prominently
-    if (data.key_values.length > 0 && ['bilan', 'reglages'].includes(decoded)) {
+    // Simplified, clean Réglages view (hides the 50-row "Mois disponibles" list behind an optional toggle)
+    if (decoded === 'reglages') {
+      const participantRows = [];
+      const paramItems = [];
+      for (const row of data.rows) {
+        const c0 = (row[0]?.formatted || '').trim();
+        const c1 = (row[1]?.formatted || '').trim();
+        const c2 = (row[2]?.formatted || '').trim();
+        const c3 = (row[3]?.formatted || '').trim();
+        const c4 = (row[4]?.formatted || '').trim();
+        if (!c0) continue;
+        // Participant rows have Mensualité in col 1 and Cumul in col 3
+        if (c1.includes('€') && c3.includes('€')) {
+          participantRows.push([c0, c1, c2, c3, c4]);
+        } else if (
+          c1 &&
+          !c0.startsWith('1.') &&
+          !c0.startsWith('2.') &&
+          !c0.startsWith('3.') &&
+          !c0.startsWith('4.') &&
+          !c0.startsWith('5.') &&
+          !c0.startsWith('6.') &&
+          !c0.startsWith('7.') &&
+          !c0.startsWith('8.') &&
+          !c0.startsWith('9.') &&
+          !c0.startsWith('10.') &&
+          !c0.startsWith('11.') &&
+          !c1.includes('#NAME')
+        ) {
+          paramItems.push({ label: c0, value: c1, note: c4 || c3 || '' });
+        }
+      }
+
+      if (participantRows.length > 0) {
+        stack.appendChild(
+          el(
+            'section',
+            { className: 'card' },
+            el(
+              'div',
+              { className: 'card-header' },
+              el(
+                'div',
+                {},
+                el('h2', { className: 'card-title', text: 'Participants & Monthly Contributions' }),
+                el('p', {
+                  className: 'card-subtitle',
+                  text: 'Read-only configuration from your Réglages worksheet',
+                })
+              )
+            ),
+            el(
+              'div',
+              { className: 'table-wrapper', tabindex: '0', role: 'region', 'aria-label': 'Participants' },
+              el(
+                'table',
+                { className: 'data-table' },
+                el(
+                  'thead',
+                  {},
+                  el(
+                    'tr',
+                    {},
+                    el('th', { scope: 'col', text: 'Participant' }),
+                    el('th', { scope: 'col', text: 'Mensualité' }),
+                    el('th', { scope: 'col', text: 'Report initial' }),
+                    el('th', { scope: 'col', text: 'Cumul déc. 2026' }),
+                    el('th', { scope: 'col', text: 'Note' })
+                  )
+                ),
+                el(
+                  'tbody',
+                  {},
+                  ...participantRows.map((r) =>
+                    el(
+                      'tr',
+                      {},
+                      el('td', { dataset: { label: 'Participant' } }, el('strong', { text: r[0] })),
+                      el('td', { className: 'num-cell', dataset: { label: 'Mensualité' }, text: r[1] }),
+                      el('td', { className: 'num-cell', dataset: { label: 'Report initial' }, text: r[2] || '—' }),
+                      el('td', { className: 'num-cell', dataset: { label: 'Cumul déc. 2026' }, text: r[3] }),
+                      el('td', { dataset: { label: 'Note' }, text: r[4] || '—' })
+                    )
+                  )
+                )
+              )
+            )
+          )
+        );
+      }
+
+      if (paramItems.length > 0) {
+        stack.appendChild(
+          el(
+            'section',
+            { className: 'card' },
+            el(
+              'div',
+              { className: 'card-header' },
+              el(
+                'div',
+                {},
+                el('h2', { className: 'card-title', text: 'Key Workbook Parameters' }),
+                el('p', { className: 'card-subtitle', text: 'Core rules & equity reprise values' })
+              )
+            ),
+            el(
+              'div',
+              { className: 'kv-grid' },
+              ...paramItems.slice(0, 16).map((p) =>
+                el(
+                  'div',
+                  { className: 'kv-item' },
+                  el('span', { className: 'kv-label', text: p.label }),
+                  el('span', { className: 'kv-val', text: p.value })
+                )
+              )
+            )
+          )
+        );
+      }
+
+      stack.appendChild(
+        el(
+          'details',
+          { className: 'card raw-details' },
+          el('summary', { text: `Show full raw Réglages table (${data.total_rows} rows)` }),
+          el(
+            'div',
+            { style: 'margin-top:12px;' },
+            renderDataTableCard({
+              title: data.resolved_title,
+              subtitle: `Last synced ${formatTimestamp(data.synced_at)}`,
+              columns: data.columns,
+              rows: data.rows,
+              editable: false,
+              sheetKey: decoded,
+            })
+          )
+        )
+      );
+
+      root.replaceChildren(stack);
+      return;
+    }
+
+    // For Bilan summary sheet, display key-value cards prominently
+    if (data.key_values.length > 0 && decoded === 'bilan') {
       stack.appendChild(
         el(
           'section',
@@ -1392,7 +2697,10 @@ async function renderWorksheetView(root, sheetKey) {
       );
     }
 
-    if (data.charts.length > 0) {
+    if (decoded === 'frais') {
+      // Feature 1: Replace the generic bar graph with the interactive radial Concept Word Map
+      stack.appendChild(renderFraisWordMapCard(data.columns, data.rows, null));
+    } else if (data.charts.length > 0) {
       stack.appendChild(
         el('div', { className: 'charts-grid' }, ...data.charts.map(renderChartCard))
       );
@@ -2209,6 +3517,8 @@ async function renderCurrentRoute() {
 
   if (routePath === 'dashboard') {
     await renderDashboardView(root);
+  } else if (routePath === 'analyse') {
+    await renderAnalyseView(root);
   } else if (routePath === 'market') {
     await renderMarketView(root);
   } else if (routePath === 'settings') {
@@ -2219,6 +3529,307 @@ async function renderCurrentRoute() {
     await renderWorksheetView(root, routePath.slice('sheet/'.length));
   } else {
     await renderDashboardView(root);
+  }
+}
+
+// --- Analyse View (Portfolio Allocation, Market Performance & Trends) ---
+function renderBreakdownCard(title, subtitle, buckets) {
+  return el(
+    'section',
+    { className: 'card' },
+    el(
+      'div',
+      { className: 'card-header' },
+      el(
+        'div',
+        {},
+        el('h3', { className: 'card-title', text: title }),
+        el('p', { className: 'card-subtitle', text: subtitle })
+      )
+    ),
+    buckets.length === 0
+      ? el('p', { className: 'card-subtitle', text: 'No stock data available yet.' })
+      : el(
+          'ul',
+          { className: 'dash-list' },
+          ...buckets.map((b) => {
+            const pnlTone =
+              b.pnl_eur > 0.01 ? 'val-positive' : b.pnl_eur < -0.01 ? 'val-negative' : '';
+            const roiText =
+              b.roi_pct != null ? ` (${b.roi_pct >= 0 ? '+' : ''}${b.roi_pct.toFixed(1)}%)` : '';
+            return el(
+              'li',
+              { className: 'dash-list-item' },
+              el(
+                'div',
+                { className: 'dash-list-text', style: 'flex:1; min-width:180px;' },
+                el('span', { className: 'dash-list-title', text: b.label }),
+                el('span', {
+                  className: 'dash-list-sub',
+                  text: `${b.item_count} lots · ${b.total_quantity} units · ${b.share_pct.toFixed(1)}% of portfolio`,
+                }),
+                el(
+                  'div',
+                  { className: 'share-bar-track' },
+                  el('div', {
+                    className: 'share-bar-fill',
+                    style: `width:${Math.min(100, Math.max(2, b.share_pct)).toFixed(1)}%;`,
+                  })
+                )
+              ),
+              el(
+                'div',
+                { className: 'dash-list-right' },
+                el(
+                  'div',
+                  { style: 'text-align:right;' },
+                  el('div', { className: 'dash-list-amount', text: b.cost_formatted }),
+                  b.market_eur != null
+                    ? el('div', {
+                        className: `dash-list-sub ${pnlTone}`,
+                        text: `Mkt: ${b.market_formatted} · ${b.pnl_formatted}${roiText}`,
+                      })
+                    : el('div', { className: 'dash-list-sub', text: 'Cost basis' })
+                )
+              )
+            );
+          })
+        )
+  );
+}
+
+function renderTrendAssetsCard(title, subtitle, items, mode) {
+  return el(
+    'section',
+    { className: 'card' },
+    el(
+      'div',
+      { className: 'card-header' },
+      el(
+        'div',
+        {},
+        el('h3', { className: 'card-title', text: title }),
+        el('p', { className: 'card-subtitle', text: subtitle })
+      )
+    ),
+    items.length === 0
+      ? el('p', {
+          className: 'card-subtitle',
+          text:
+            mode === 'concentration'
+              ? 'No stock positions found.'
+              : 'Sync Market Prices to compute live market gainers & losers.',
+        })
+      : el(
+          'ul',
+          { className: 'dash-list' },
+          ...items.map((item) => {
+            const pnlClass =
+              item.pnl_eur > 0.01 ? 'val-positive' : item.pnl_eur < -0.01 ? 'val-negative' : '';
+            const roiStr =
+              item.roi_pct != null
+                ? `${item.roi_pct >= 0 ? '+' : ''}${item.roi_pct.toFixed(1)}%`
+                : '';
+            const linkBtn = item.cardmarket_url ? formatUrlLinkButton(item.cardmarket_url) : null;
+            return el(
+              'li',
+              { className: 'dash-list-item' },
+              el(
+                'div',
+                { className: 'dash-list-main' },
+                item.image_url
+                  ? el('img', {
+                      src: item.image_url,
+                      alt: item.name,
+                      className: 'product-thumb',
+                      loading: 'lazy',
+                    })
+                  : null,
+                el(
+                  'div',
+                  { className: 'dash-list-text' },
+                  el('span', { className: 'dash-list-title', text: item.name }),
+                  el('span', {
+                    className: 'dash-list-sub',
+                    text: `${item.game} · ${item.stock_type} · ${item.language} · Qty ${item.quantity}`,
+                  })
+                )
+              ),
+              el(
+                'div',
+                { className: 'dash-list-right' },
+                linkBtn,
+                mode === 'concentration'
+                  ? el(
+                      'div',
+                      { style: 'text-align:right;' },
+                      el('div', { className: 'dash-list-amount', text: item.cost_formatted }),
+                      el('div', {
+                        className: 'dash-list-sub',
+                        text: `${item.share_pct.toFixed(1)}% of stock`,
+                      })
+                    )
+                  : el(
+                      'div',
+                      { style: 'text-align:right;' },
+                      el('div', {
+                        className: `dash-list-amount ${pnlClass}`,
+                        text: `${item.pnl_formatted} (${roiStr})`,
+                      }),
+                      item.market_eur != null && item.tcgcsv_eur != null
+                        ? el('div', {
+                            className: 'dash-list-sub price-hover',
+                            tabindex: '0',
+                            title: `TCGCSV: ${item.tcgcsv_formatted}`,
+                            dataset: { tooltip: `TCGCSV: ${item.tcgcsv_formatted}` },
+                            text: `Mkt: ${item.market_formatted} vs ${item.cost_formatted}`,
+                          })
+                        : el('div', {
+                            className: 'dash-list-sub',
+                            text: `Cost: ${item.cost_formatted}`,
+                          })
+                    )
+              )
+            );
+          })
+        )
+  );
+}
+
+async function renderAnalyseView(root) {
+  document.getElementById('page-title').textContent = 'Analyse';
+
+  if (!state.status?.authenticated || !state.status?.spreadsheet_configured) {
+    root.replaceChildren(
+      renderSetupRequired(
+        'Connect Spreadsheet for Portfolio Analysis',
+        'Connect your Google account and configure your workbook in Settings to view portfolio & market analytics.'
+      )
+    );
+    return;
+  }
+
+  root.replaceChildren(el('div', { className: 'card', text: 'Computing portfolio & market analysis…' }));
+
+  try {
+    const a = await apiFetch('/api/analyse');
+    const stack = el('div', { className: 'section-stack' });
+
+    const pnlTone =
+      a.unrealized_pnl_eur > 0.01
+        ? 'positive'
+        : a.unrealized_pnl_eur < -0.01
+          ? 'negative'
+          : 'neutral';
+    const roiDisplay =
+      a.unrealized_roi_pct != null
+        ? `${a.unrealized_roi_pct >= 0 ? '+' : ''}${a.unrealized_roi_pct.toFixed(1)}% ROI`
+        : 'Sync Market Prices for ROI';
+
+    // 1. Top Analysis KPIs
+    stack.appendChild(
+      el(
+        'div',
+        { className: 'kpi-grid' },
+        el(
+          'div',
+          { className: 'kpi-card tone-neutral' },
+          el('span', { className: 'kpi-label', text: 'Total Stock Invested' }),
+          el('span', { className: 'kpi-value', text: a.total_stock_cost_formatted }),
+          el('span', { className: 'kpi-source', text: `${a.total_items} stock positions` })
+        ),
+        el(
+          'div',
+          { className: 'kpi-card tone-accent' },
+          el('span', { className: 'kpi-label', text: 'Live Est. Market (-20%)' }),
+          el('span', {
+            className: 'kpi-value',
+            text: a.matched_items > 0 ? a.total_market_formatted : '—',
+          }),
+          el('span', {
+            className: 'kpi-source',
+            text: `${a.matched_items} / ${a.total_items} items priced online`,
+          })
+        ),
+        el(
+          'div',
+          { className: `kpi-card tone-${pnlTone}` },
+          el('span', { className: 'kpi-label', text: 'Est. Unrealized P&L' }),
+          el('span', {
+            className: 'kpi-value',
+            text: a.matched_items > 0 ? a.unrealized_pnl_formatted : '—',
+          }),
+          el('span', { className: 'kpi-source', text: roiDisplay })
+        ),
+        el(
+          'div',
+          { className: 'kpi-card tone-neutral' },
+          el('span', { className: 'kpi-label', text: 'Diversification' }),
+          el('span', { className: 'kpi-value', text: `${a.by_game.length} Games` }),
+          el('span', {
+            className: 'kpi-source',
+            text: `${a.by_type.length} types · ${a.by_language.length} languages`,
+          })
+        )
+      )
+    );
+
+    // 2. Charts Grid
+    if (a.charts?.length > 0) {
+      stack.appendChild(el('div', { className: 'charts-grid' }, ...a.charts.map(renderChartCard)));
+    }
+
+    // 3. Portfolio Breakdowns (Game, Sealed vs Singles, Language)
+    stack.appendChild(
+      el(
+        'div',
+        { className: 'analyse-two-col' },
+        renderBreakdownCard(
+          'Exposure by Game',
+          'Capital allocation & live market P&L per TCG',
+          a.by_game
+        ),
+        renderBreakdownCard(
+          'Sealed vs. Singles & Language',
+          'Risk split across product formats',
+          [...a.by_type, ...a.by_language]
+        )
+      )
+    );
+
+    // 4. Market Trends (Top Gainers & Underperformers)
+    stack.appendChild(
+      el(
+        'div',
+        { className: 'analyse-two-col' },
+        renderTrendAssetsCard(
+          'Top Market Gainers (-20% EU Adj.)',
+          'Positions currently valued above your purchase cost',
+          a.top_gainers,
+          'trend'
+        ),
+        renderTrendAssetsCard(
+          'Underperformers / Watchlist',
+          'Positions currently valued below your purchase cost',
+          a.top_losers,
+          'trend'
+        )
+      )
+    );
+
+    // 5. Concentration Risk (Largest Positions)
+    stack.appendChild(
+      renderTrendAssetsCard(
+        'Top Portfolio Concentrations',
+        'Largest individual holdings by share of total capital invested',
+        a.top_concentrations,
+        'concentration'
+      )
+    );
+
+    root.replaceChildren(stack);
+  } catch (err) {
+    root.replaceChildren(renderSetupRequired('Could not load Analyse', err.message));
   }
 }
 

@@ -89,6 +89,43 @@ struct ApiGridProperties {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ApiHyperlinksSpreadsheetResponse {
+    sheets: Option<Vec<ApiHyperlinkSheet>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApiHyperlinkSheet {
+    properties: Option<ApiHyperlinkSheetProps>,
+    data: Option<Vec<ApiHyperlinkGridData>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApiHyperlinkSheetProps {
+    title: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApiHyperlinkGridData {
+    row_data: Option<Vec<ApiHyperlinkRow>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApiHyperlinkRow {
+    values: Option<Vec<ApiHyperlinkCell>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApiHyperlinkCell {
+    hyperlink: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ApiBatchGetResponse {
     value_ranges: Option<Vec<ApiValueRange>>,
 }
@@ -207,6 +244,12 @@ impl GoogleSheetsClient {
             .await
             .unwrap_or_default();
 
+        // Best-effort fetch of rich-text cell hyperlinks (e.g. Stock's "Cardmarket ↗" links)
+        let hyperlinks_by_sheet = self
+            .fetch_sheet_hyperlinks(access_token, &metadata.spreadsheet_id)
+            .await
+            .unwrap_or_default();
+
         let mut grids = Vec::with_capacity(metadata.sheets.len());
         for (idx, meta) in metadata.sheets.iter().enumerate() {
             let fmt_rows = formatted_ranges
@@ -224,8 +267,13 @@ impl GoogleSheetsClient {
                 .and_then(|vr| vr.values.as_ref())
                 .cloned()
                 .unwrap_or_default();
+            let link_rows = hyperlinks_by_sheet
+                .get(&meta.title)
+                .cloned()
+                .unwrap_or_default();
 
-            let rows = merge_formatted_raw_and_formula_rows(&fmt_rows, &raw_rows, &form_rows);
+            let rows =
+                merge_formatted_raw_formula_and_links(&fmt_rows, &raw_rows, &form_rows, &link_rows);
             grids.push(RawWorksheetGrid {
                 meta: meta.clone(),
                 rows,
@@ -233,6 +281,48 @@ impl GoogleSheetsClient {
         }
 
         Ok(grids)
+    }
+
+    async fn fetch_sheet_hyperlinks(
+        &self,
+        access_token: &str,
+        spreadsheet_id: &str,
+    ) -> Result<std::collections::HashMap<String, Vec<Vec<Option<String>>>>, AppError> {
+        let mut url = Url::parse(&format!("{}/{}", self.api_base, spreadsheet_id))
+            .map_err(|e| AppError::InvalidSpreadsheetId(e.to_string()))?;
+
+        url.query_pairs_mut().append_pair(
+            "fields",
+            "sheets(properties.title,data.rowData.values.hyperlink)",
+        );
+
+        let resp: ApiHyperlinksSpreadsheetResponse =
+            self.get_json_with_retry(url, access_token).await?;
+
+        let mut map = std::collections::HashMap::new();
+        for sheet in resp.sheets.unwrap_or_default() {
+            let Some(title) = sheet.properties.map(|p| p.title) else {
+                continue;
+            };
+            let rows = sheet
+                .data
+                .unwrap_or_default()
+                .into_iter()
+                .next()
+                .and_then(|d| d.row_data)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| {
+                    r.values
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|c| c.hyperlink)
+                        .collect()
+                })
+                .collect();
+            map.insert(title, rows);
+        }
+        Ok(map)
     }
 
     /// Reads a single 1-based row's formatted values and formula flags directly from Google Sheets
@@ -556,12 +646,33 @@ fn is_formula_value(v: &Value) -> bool {
     }
 }
 
+/// Extracts the URL from a Google Sheets `=HYPERLINK("https://...", "Label")` formula if present.
+fn extract_hyperlink_formula_url(v: &Value) -> Option<String> {
+    let Value::String(s) = v else {
+        return None;
+    };
+    let trimmed = s.trim();
+    let upper = trimmed.to_ascii_uppercase();
+    if !upper.starts_with("=HYPERLINK(") {
+        return None;
+    }
+    let start_quote = trimmed.find('"')?;
+    let rest = &trimmed[start_quote + 1..];
+    let end_quote = rest.find('"')?;
+    let url = rest[..end_quote].trim();
+    if url.starts_with("http://") || url.starts_with("https://") {
+        Some(url.to_string())
+    } else {
+        None
+    }
+}
+
 /// Merges Google Sheets `FORMATTED_VALUE` and `UNFORMATTED_VALUE` grids into typed `CellData`.
 pub fn merge_formatted_and_raw_rows(
     formatted_rows: &[Vec<Value>],
     raw_rows: &[Vec<Value>],
 ) -> Vec<Vec<CellData>> {
-    merge_formatted_raw_and_formula_rows(formatted_rows, raw_rows, &[])
+    merge_formatted_raw_formula_and_links(formatted_rows, raw_rows, &[], &[])
 }
 
 /// Merges `FORMATTED_VALUE`, `UNFORMATTED_VALUE`, and `FORMULA` grids so formula cells are marked locked.
@@ -569,6 +680,15 @@ pub fn merge_formatted_raw_and_formula_rows(
     formatted_rows: &[Vec<Value>],
     raw_rows: &[Vec<Value>],
     formula_rows: &[Vec<Value>],
+) -> Vec<Vec<CellData>> {
+    merge_formatted_raw_formula_and_links(formatted_rows, raw_rows, formula_rows, &[])
+}
+
+pub fn merge_formatted_raw_formula_and_links(
+    formatted_rows: &[Vec<Value>],
+    raw_rows: &[Vec<Value>],
+    formula_rows: &[Vec<Value>],
+    hyperlink_rows: &[Vec<Option<String>>],
 ) -> Vec<Vec<CellData>> {
     let total_rows = formatted_rows
         .len()
@@ -580,6 +700,7 @@ pub fn merge_formatted_raw_and_formula_rows(
         let fmt_row = formatted_rows.get(r);
         let raw_row = raw_rows.get(r);
         let form_row = formula_rows.get(r);
+        let link_row = hyperlink_rows.get(r);
         let col_count = fmt_row
             .map_or(0, Vec::len)
             .max(raw_row.map_or(0, Vec::len))
@@ -589,10 +710,13 @@ pub fn merge_formatted_raw_and_formula_rows(
         for c in 0..col_count {
             let fmt_val = fmt_row.and_then(|row| row.get(c));
             let raw_val = raw_row.and_then(|row| row.get(c));
-            let is_formula = form_row
+            let form_val = form_row.and_then(|row| row.get(c));
+            let is_formula = form_val.is_some_and(is_formula_value);
+            let hyperlink = link_row
                 .and_then(|row| row.get(c))
-                .is_some_and(is_formula_value);
-            row_cells.push(parse_cell(fmt_val, raw_val, is_formula));
+                .and_then(|opt| opt.clone())
+                .or_else(|| form_val.and_then(extract_hyperlink_formula_url));
+            row_cells.push(parse_cell(fmt_val, raw_val, is_formula, hyperlink));
         }
         output.push(row_cells);
     }
@@ -600,7 +724,12 @@ pub fn merge_formatted_raw_and_formula_rows(
     output
 }
 
-fn parse_cell(fmt_val: Option<&Value>, raw_val: Option<&Value>, is_formula: bool) -> CellData {
+fn parse_cell(
+    fmt_val: Option<&Value>,
+    raw_val: Option<&Value>,
+    is_formula: bool,
+    hyperlink: Option<String>,
+) -> CellData {
     let formatted = match fmt_val {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Number(n)) => n.to_string(),
@@ -651,6 +780,7 @@ fn parse_cell(fmt_val: Option<&Value>, raw_val: Option<&Value>, is_formula: bool
         raw,
         formatted: display,
         is_formula,
+        hyperlink,
     }
 }
 

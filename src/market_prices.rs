@@ -773,14 +773,65 @@ impl MarketPriceService {
         Ok(imported)
     }
 
-    /// Evaluates the `Historique 2026` worksheet stock against cached EUR market prices.
+    /// Saves or clears a manual unit market price override (in EUR) for a Stock item.
+    pub async fn save_manual_price_override(
+        &self,
+        item_key: &str,
+        unit_price_eur: Option<f64>,
+    ) -> Result<(), AppError> {
+        let key = normalize_name(item_key);
+        if key.is_empty() {
+            return Err(AppError::InvalidInput("Item key cannot be empty.".to_string()));
+        }
+        if let Some(price) = unit_price_eur {
+            if price < 0.0 || !price.is_finite() {
+                return Err(AppError::InvalidInput(
+                    "Market price must be a non-negative number.".to_string(),
+                ));
+            }
+            let now = Utc::now().to_rfc3339();
+            sqlx::query(
+                "INSERT INTO manual_market_prices (item_key, unit_price_eur, updated_at)
+                 VALUES (?, ?, ?)
+                 ON CONFLICT(item_key) DO UPDATE SET
+                    unit_price_eur = excluded.unit_price_eur,
+                    updated_at = excluded.updated_at",
+            )
+            .bind(&key)
+            .bind(price)
+            .bind(&now)
+            .execute(&self.pool)
+            .await?;
+        } else {
+            sqlx::query("DELETE FROM manual_market_prices WHERE item_key = ?")
+                .bind(&key)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn load_manual_price_overrides(&self) -> Result<HashMap<String, f64>, AppError> {
+        let rows = sqlx::query("SELECT item_key, unit_price_eur FROM manual_market_prices")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut map = HashMap::new();
+        for r in rows {
+            map.insert(r.get("item_key"), r.get("unit_price_eur"));
+        }
+        Ok(map)
+    }
+
+    /// Evaluates the `Stock` worksheet (or legacy `Historique 2026`) against cached EUR market prices (-20% Cardmarket adj.),
+    /// using manual links, `Lien Cardmarket` hyperlinks, and smart fuzzy matching.
     pub async fn evaluate_historique_stock(
         &self,
         snapshot: &WorkbookSnapshot,
         mapping: &HashMap<String, String>,
     ) -> Result<StockValuationResponse, AppError> {
-        let ws = resolve_worksheet(snapshot, mapping, "historique_2026")
-            .ok_or_else(|| AppError::WorksheetNotFound("Historique 2026".to_string()))?;
+        let ws = resolve_worksheet(snapshot, mapping, "stock")
+            .or_else(|| resolve_worksheet(snapshot, mapping, "historique_2026"))
+            .ok_or_else(|| AppError::WorksheetNotFound("Stock".to_string()))?;
 
         let (usd_to_eur, _, _) = self.load_fx_rate().await?;
 
@@ -797,7 +848,7 @@ impl MarketPriceService {
             links.insert(r.get("item_key"), r.get("product_id"));
         }
 
-        // Load lightweight catalog index for fast in-memory auto-matching
+        // Load lightweight catalog index for fast in-memory matching (both fuzzy & URL slug)
         let catalog_rows = sqlx::query(
             "SELECT product_id, category_id, game_name, group_id, group_name, name, image_url, product_url, sub_type, market_price_usd, updated_at
              FROM market_catalog WHERE market_price_usd IS NOT NULL",
@@ -808,12 +859,17 @@ impl MarketPriceService {
         let mut by_id: HashMap<i64, MarketProduct> = HashMap::new();
         let mut indexed: Vec<(MarketProduct, HashSet<String>)> =
             Vec::with_capacity(catalog_rows.len());
+        let mut link_indexed: Vec<(MarketProduct, HashSet<String>, HashSet<String>)> =
+            Vec::with_capacity(catalog_rows.len());
         for r in catalog_rows {
             let prod = row_to_market_product(&r, usd_to_eur);
-            let mut toks = token_set(&prod.name);
-            toks.extend(token_set(&prod.group_name));
+            let name_toks = token_set(&prod.name);
+            let group_toks = token_set(&prod.group_name);
+            let mut combined = name_toks.clone();
+            combined.extend(group_toks.iter().cloned());
             by_id.insert(prod.product_id, prod.clone());
-            indexed.push((prod, toks));
+            indexed.push((prod.clone(), combined));
+            link_indexed.push((prod, name_toks, group_toks));
         }
 
         let col_map = detect_historique_columns(ws);
@@ -835,7 +891,10 @@ impl MarketPriceService {
                 continue;
             }
             let item_key = normalize_name(&item_name);
-            if item_key == "total" || item_key.starts_with("total ") {
+            if item_key == "total"
+                || item_key.starts_with("total ")
+                || item_key.starts_with("montant en stock")
+            {
                 continue;
             }
 
@@ -874,7 +933,21 @@ impl MarketPriceService {
                 || normalize_name(&status_note).contains("vendu")
                 || normalize_name(&status_note).contains("sold");
 
-            // Resolve product match: explicit local link first, then smart auto-match
+            // Check for Cardmarket / TCGplayer hyperlink on the row (e.g. Stock column D)
+            let row_link = col_map.link_col.and_then(|c| {
+                row.get(c).and_then(|cell| {
+                    cell.hyperlink
+                        .as_deref()
+                        .and_then(parse_card_link)
+                        .or_else(|| parse_card_link(cell.formatted.trim()))
+                })
+            });
+
+            // Resolve product match:
+            // 1. Explicit manual local link
+            // 2. Exact TCGplayer product ID from hyperlink
+            // 3. Cardmarket hyperlink slug match
+            // 4. Smart fuzzy token match on item name
             let (match_type, match_confidence, matched_product) =
                 if let Some(pid) = links.get(&item_key) {
                     if let Some(prod) = by_id.get(pid) {
@@ -884,6 +957,19 @@ impl MarketPriceService {
                     } else {
                         ("unmatched".to_string(), 0u8, None)
                     }
+                } else if let Some(pid) = row_link.as_ref().and_then(|l| l.tcgplayer_product_id) {
+                    if let Some(prod) = by_id.get(&pid) {
+                        ("auto".to_string(), 100u8, Some(prod.clone()))
+                    } else if let Some(prod) = self.fetch_product_by_id(pid, usd_to_eur).await? {
+                        ("auto".to_string(), 100u8, Some(prod))
+                    } else {
+                        ("unmatched".to_string(), 0u8, None)
+                    }
+                } else if let Some((prod, conf)) = row_link
+                    .as_ref()
+                    .and_then(|l| match_from_parsed_link(l, &link_indexed))
+                {
+                    ("auto".to_string(), conf, Some(prod))
                 } else if let Some((prod, conf)) = auto_match_item(&item_name, &indexed) {
                     ("auto".to_string(), conf, Some(prod))
                 } else {
@@ -1381,6 +1467,7 @@ struct HistoriqueColumnMap {
     item_col: Option<usize>,
     cost_col: Option<usize>,
     qty_col: Option<usize>,
+    link_col: Option<usize>,
     revente_col: Option<usize>,
     sold_price_col: Option<usize>,
     note_col: Option<usize>,
@@ -1399,23 +1486,25 @@ fn detect_historique_columns(ws: &ParsedWorksheet) -> HistoriqueColumnMap {
     };
 
     let item_col =
-        find_col(&["inventaire", "article", "produit", "carte", "nom", "item"]).or_else(|| {
+        find_col(&["nom", "inventaire", "article", "produit", "carte", "item"]).or_else(|| {
             ws.columns
                 .iter()
                 .find(|c| c.col_type == ColumnType::Text)
                 .map(|c| c.index)
         });
-    let cost_col = find_col(&["prix reel", "prix achat", "achat", "cout", "cost"]);
+    let cost_col = find_col(&["cout en stock", "prix reel", "prix achat", "cout", "cost"]);
     let qty_col = find_col(&["quantite", "qte", "qty"]);
+    let link_col = find_col(&["lien", "cardmarket", "url"]);
     let revente_col = find_col(&["revente"]);
     let sold_price_col = find_col(&["prix de vente", "vente"]);
-    let note_col = find_col(&["note", "statut", "status", "commentaire"])
+    let note_col = find_col(&["remarques", "note", "statut", "status", "commentaire"])
         .or_else(|| ws.columns.last().map(|c| c.index));
 
     HistoriqueColumnMap {
         item_col,
         cost_col,
         qty_col,
+        link_col,
         revente_col,
         sold_price_col,
         note_col,

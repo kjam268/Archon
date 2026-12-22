@@ -1,8 +1,11 @@
-use crate::dashboard::parse_worksheet;
+use crate::dashboard::{format_currency_eur, normalize_name, parse_worksheet, resolve_worksheet};
 use crate::error::AppError;
 use crate::google_auth::GoogleAuthService;
 use crate::google_sheets::GoogleSheetsClient;
-use crate::models::{SpreadsheetConfig, SyncStatus, TestConnectionResponse, WorkbookSnapshot};
+use crate::models::{
+    NextTarget, SpreadsheetConfig, SyncStatus, TestConnectionResponse, UpsertTargetRequest,
+    WorkbookSnapshot,
+};
 use crate::spreadsheet_config::{load_config, save_config};
 use chrono::{DateTime, Duration, Utc};
 use sqlx::{Row, SqlitePool};
@@ -326,6 +329,314 @@ impl SyncService {
         self.sync_now().await
     }
 
+    /// Adds a money contribution (`amount_eur`) to a participant's `Versé` column (column G)
+    /// in the `Mensuel` sheet for the active month (or specified month), then re-syncs.
+    pub async fn record_mensuel_versement(
+        &self,
+        participant: &str,
+        amount_eur: f64,
+        month_override: Option<&str>,
+    ) -> Result<WorkbookSnapshot, AppError> {
+        if amount_eur <= 0.0 || !amount_eur.is_finite() {
+            return Err(AppError::InvalidInput(
+                "Versement amount must be a positive number.".to_string(),
+            ));
+        }
+        if !self.auth.has_write_scope() {
+            return Err(AppError::WriteScopeRequired);
+        }
+
+        let cfg = self.get_config().await?;
+        let spreadsheet_id = cfg
+            .spreadsheet_id
+            .clone()
+            .ok_or(AppError::SpreadsheetNotConfigured)?;
+
+        let snapshot = match self.get_cached_snapshot().await {
+            Some(s) => s,
+            None => self.sync_now().await?,
+        };
+
+        // Determine target month from override or Bilan's "Mois affiché"
+        let target_month = if let Some(m) = month_override.filter(|s| !s.trim().is_empty()) {
+            m.trim().to_string()
+        } else {
+            let dash = crate::dashboard::build_dashboard(&snapshot, &cfg.worksheet_mapping, false);
+            dash.active_period.ok_or_else(|| {
+                AppError::UnexpectedStructure(
+                    "Could not detect active month in Bilan (Mois affiché).".to_string(),
+                )
+            })?
+        };
+
+        let mensuel = resolve_worksheet(&snapshot, &cfg.worksheet_mapping, "mensuel")
+            .ok_or_else(|| AppError::WorksheetNotFound("Mensuel".to_string()))?;
+
+        let find_col = |keys: &[&str]| -> Option<usize> {
+            mensuel.columns.iter().find_map(|c| {
+                let n = normalize_name(&c.name);
+                if keys.iter().any(|k| n == *k || n.contains(k)) {
+                    Some(c.index)
+                } else {
+                    None
+                }
+            })
+        };
+        let month_col = find_col(&["mois"]).unwrap_or(0);
+        let part_col = find_col(&["participant"]).unwrap_or(1);
+        let verse_col = find_col(&["verse"]).unwrap_or(6);
+
+        let target_month_short = {
+            let norm = normalize_name(&target_month);
+            let mut it = norm.split_whitespace();
+            let m: String = it.next().unwrap_or("").chars().take(3).collect();
+            let y = it.next().unwrap_or("");
+            format!("{m} {y}")
+        };
+        let target_part_norm = normalize_name(participant);
+
+        let mut matched_idx: Option<usize> = None;
+        for (i, row) in mensuel.rows.iter().enumerate() {
+            let row_m = row
+                .get(month_col)
+                .map(|c| c.formatted.trim())
+                .unwrap_or_default();
+            let row_p = row
+                .get(part_col)
+                .map(|c| c.formatted.trim())
+                .unwrap_or_default();
+
+            let row_m_short = {
+                let norm = normalize_name(row_m);
+                let mut it = norm.split_whitespace();
+                let m: String = it.next().unwrap_or("").chars().take(3).collect();
+                let y = it.next().unwrap_or("");
+                format!("{m} {y}")
+            };
+
+            if row_m_short == target_month_short && normalize_name(row_p) == target_part_norm {
+                matched_idx = Some(i);
+                break;
+            }
+        }
+
+        let row_idx = matched_idx.ok_or_else(|| {
+            AppError::InvalidInput(format!(
+                "Could not find participant '{participant}' for '{target_month}' in Mensuel."
+            ))
+        })?;
+
+        let sheet_row = mensuel
+            .sheet_row_numbers
+            .get(row_idx)
+            .copied()
+            .unwrap_or(row_idx + 4);
+        let current_paid = mensuel.rows[row_idx]
+            .get(verse_col)
+            .and_then(|c| c.as_f64())
+            .unwrap_or(0.0);
+        let new_total = ((current_paid + amount_eur) * 100.0).round() / 100.0;
+
+        let access_token = self.auth.get_valid_access_token().await?;
+        let (_, live_formulas) = self
+            .sheets
+            .fetch_single_row_state(
+                &access_token,
+                &spreadsheet_id,
+                &mensuel.meta.title,
+                sheet_row,
+            )
+            .await?;
+        if live_formulas.get(verse_col).copied().unwrap_or(false) {
+            return Err(AppError::InvalidInput(
+                "The 'Versé' cell contains a formula and cannot be modified.".to_string(),
+            ));
+        }
+
+        self.sheets
+            .update_cells_in_row(
+                &access_token,
+                &spreadsheet_id,
+                &mensuel.meta.title,
+                sheet_row,
+                &[(verse_col, format!("{new_total:.2}"))],
+            )
+            .await?;
+
+        info!(
+            participant = %participant,
+            month = %target_month,
+            added = amount_eur,
+            new_total = new_total,
+            "Recorded versement in Mensuel"
+        );
+        self.sync_now().await
+    }
+
+    pub async fn list_targets(&self) -> Result<Vec<NextTarget>, AppError> {
+        let rows = sqlx::query(
+            "SELECT id, title, game, target_type, target_price_eur, priority, link_url, notes, status, created_at
+             FROM next_targets
+             ORDER BY (status = 'acquired') ASC,
+                      CASE priority WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 ELSE 3 END ASC,
+                      id DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows.into_iter().map(row_to_next_target).collect())
+    }
+
+    pub async fn create_target(&self, req: &UpsertTargetRequest) -> Result<NextTarget, AppError> {
+        let title = req.title.trim();
+        if title.is_empty() {
+            return Err(AppError::InvalidInput(
+                "Target title is required.".to_string(),
+            ));
+        }
+        let now = Utc::now().to_rfc3339();
+        let game = req.game.as_deref().unwrap_or("").trim().to_string();
+        let target_type = req
+            .target_type
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Single")
+            .trim()
+            .to_string();
+        let priority = req
+            .priority
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Medium")
+            .trim()
+            .to_string();
+        let link_url = req
+            .link_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let notes = req.notes.as_deref().unwrap_or("").trim().to_string();
+        let status = req
+            .status
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("hunting")
+            .trim()
+            .to_string();
+
+        let res = sqlx::query(
+            "INSERT INTO next_targets (title, game, target_type, target_price_eur, priority, link_url, notes, status, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(title)
+        .bind(&game)
+        .bind(&target_type)
+        .bind(req.target_price_eur)
+        .bind(&priority)
+        .bind(&link_url)
+        .bind(&notes)
+        .bind(&status)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+
+        let id = res.last_insert_rowid();
+        Ok(NextTarget {
+            id,
+            title: title.to_string(),
+            game,
+            target_type,
+            target_price_eur: req.target_price_eur,
+            target_price_formatted: req
+                .target_price_eur
+                .map(format_currency_eur)
+                .unwrap_or_else(|| "—".to_string()),
+            priority,
+            link_url,
+            notes,
+            status,
+            created_at: now,
+        })
+    }
+
+    pub async fn update_target(
+        &self,
+        id: i64,
+        req: &UpsertTargetRequest,
+    ) -> Result<NextTarget, AppError> {
+        let title = req.title.trim();
+        if title.is_empty() {
+            return Err(AppError::InvalidInput(
+                "Target title is required.".to_string(),
+            ));
+        }
+        let game = req.game.as_deref().unwrap_or("").trim().to_string();
+        let target_type = req
+            .target_type
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Single")
+            .trim()
+            .to_string();
+        let priority = req
+            .priority
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Medium")
+            .trim()
+            .to_string();
+        let link_url = req
+            .link_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let notes = req.notes.as_deref().unwrap_or("").trim().to_string();
+        let status = req
+            .status
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("hunting")
+            .trim()
+            .to_string();
+
+        sqlx::query(
+            "UPDATE next_targets
+             SET title = ?, game = ?, target_type = ?, target_price_eur = ?, priority = ?, link_url = ?, notes = ?, status = ?
+             WHERE id = ?",
+        )
+        .bind(title)
+        .bind(&game)
+        .bind(&target_type)
+        .bind(req.target_price_eur)
+        .bind(&priority)
+        .bind(&link_url)
+        .bind(&notes)
+        .bind(&status)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+
+        let row = sqlx::query(
+            "SELECT id, title, game, target_type, target_price_eur, priority, link_url, notes, status, created_at
+             FROM next_targets WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?;
+
+        Ok(row_to_next_target(row))
+    }
+
+    pub async fn delete_target(&self, id: i64) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM next_targets WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Spawns the background auto-refresh task.
     /// Dynamically checks the configured refresh interval so changes take effect without restart.
     pub fn spawn_auto_sync(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
@@ -406,4 +717,23 @@ async fn save_cached_snapshot(
     .await?;
 
     Ok(())
+}
+
+fn row_to_next_target(row: sqlx::sqlite::SqliteRow) -> NextTarget {
+    let price: Option<f64> = row.get("target_price_eur");
+    NextTarget {
+        id: row.get("id"),
+        title: row.get("title"),
+        game: row.get("game"),
+        target_type: row.get("target_type"),
+        target_price_eur: price,
+        target_price_formatted: price
+            .map(format_currency_eur)
+            .unwrap_or_else(|| "—".to_string()),
+        priority: row.get("priority"),
+        link_url: row.get("link_url"),
+        notes: row.get("notes"),
+        status: row.get("status"),
+        created_at: row.get("created_at"),
+    }
 }

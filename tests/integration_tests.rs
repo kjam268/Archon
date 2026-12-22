@@ -1045,3 +1045,514 @@ async fn test_export_and_import_price_links_for_partner_sharing() {
     assert_eq!(re_exported.links.len(), 1);
     assert_eq!(re_exported.links[0].item_label, "Display OP09");
 }
+
+#[test]
+fn test_updated_workbook_dashboard_portfolio_cash_whats_next_and_stock() {
+    use kk_tcg_dashboard::google_sheets::merge_formatted_raw_formula_and_links;
+
+    // 1. Bilan matching Archon_GoogleSheet-TEST.xlsx layout
+    let bilan_fmt = vec![
+        vec![json!("K&K / Comptes TCG")],
+        vec![
+            json!("Période"),
+            json!("Mois choisi"),
+            json!("Cotisations"),
+            json!("Avances"),
+            json!("Déjà versé"),
+            json!("À verser"),
+            json!("Crédit"),
+        ],
+        vec![
+            json!("Mois affiché"),
+            json!("January 2027"),
+            json!("1,000.00 €"),
+            json!("530.44 €"),
+            json!("0.00 €"),
+            json!("655.44 €"),
+            json!("8.44 €"),
+        ],
+        vec![
+            json!("Solde de gestion actuel"),
+            json!(""),
+            json!("-508.44 €"),
+            json!(""),
+            json!("Hors financement par avances personnelles"),
+        ],
+        vec![
+            json!("Participant"),
+            json!("Cotisation"),
+            json!("Report"),
+            json!("Avances"),
+            json!("Déjà versé"),
+            json!("À verser"),
+            json!("Crédit"),
+        ],
+        vec![
+            json!("Kevin"),
+            json!("250.00 €"),
+            json!("0.00 €"),
+            json!("22.00 €"),
+            json!("0.00 €"),
+            json!("228.00 €"),
+            json!("0.00 €"),
+        ],
+        vec![
+            json!("Quentin"),
+            json!("250.00 €"),
+            json!("177.44 €"),
+            json!("0.00 €"),
+            json!("0.00 €"),
+            json!("427.44 €"),
+            json!("0.00 €"),
+        ],
+        vec![
+            json!("Total"),
+            json!("1,000.00 €"),
+            json!("177.44 €"),
+            json!("530.44 €"),
+            json!("0.00 €"),
+            json!("655.44 €"),
+            json!("8.44 €"),
+        ],
+        vec![
+            json!("Portefeuille"),
+            json!("Achats"),
+            json!("Frais hors vente"),
+            json!("Ventes nettes"),
+            json!("Coût net"),
+            json!("Stock coté"),
+            json!("Marge partielle"),
+        ],
+        vec![
+            json!("Historique inclus"),
+            json!("15,133.43 €"),
+            json!("502.60 €"),
+            json!("1,351.55 €"),
+            json!("14,284.48 €"),
+            json!("12,695.00 €"),
+            json!("53.73 €"),
+        ],
+        vec![
+            json!("Contrôles"),
+            json!("Nb de lots"),
+            json!("Où vérifier"),
+        ],
+        vec![
+            json!("Sans cote"),
+            json!("26"),
+            json!("Achats • renseigner une valeur unitaire en L"),
+        ],
+    ];
+    let bilan_raw = vec![
+        vec![json!("K&K / Comptes TCG")],
+        vec![
+            json!("Période"),
+            json!("Mois choisi"),
+            json!("Cotisations"),
+            json!("Avances"),
+            json!("Déjà versé"),
+            json!("À verser"),
+            json!("Crédit"),
+        ],
+        vec![
+            json!("Mois affiché"),
+            json!("January 2027"),
+            json!(1000.0),
+            json!(530.44),
+            json!(0.0),
+            json!(655.44),
+            json!(8.44),
+        ],
+        vec![
+            json!("Solde de gestion actuel"),
+            json!(""),
+            json!(-508.44),
+            json!(""),
+            json!("Hors financement par avances personnelles"),
+        ],
+        vec![
+            json!("Participant"),
+            json!("Cotisation"),
+            json!("Report"),
+            json!("Avances"),
+            json!("Déjà versé"),
+            json!("À verser"),
+            json!("Crédit"),
+        ],
+        vec![
+            json!("Kevin"),
+            json!(250.0),
+            json!(0.0),
+            json!(22.0),
+            json!(0.0),
+            json!(228.0),
+            json!(0.0),
+        ],
+        vec![
+            json!("Quentin"),
+            json!(250.0),
+            json!(177.44),
+            json!(0.0),
+            json!(0.0),
+            json!(427.44),
+            json!(0.0),
+        ],
+        vec![
+            json!("Total"),
+            json!(1000.0),
+            json!(177.44),
+            json!(530.44),
+            json!(0.0),
+            json!(655.44),
+            json!(8.44),
+        ],
+        vec![
+            json!("Portefeuille"),
+            json!("Achats"),
+            json!("Frais hors vente"),
+            json!("Ventes nettes"),
+            json!("Coût net"),
+            json!("Stock coté"),
+            json!("Marge partielle"),
+        ],
+        vec![
+            json!("Historique inclus"),
+            json!(15133.43),
+            json!(502.6),
+            json!(1351.55),
+            json!(14284.48),
+            json!(12695.0),
+            json!(53.73),
+        ],
+        vec![
+            json!("Contrôles"),
+            json!("Nb de lots"),
+            json!("Où vérifier"),
+        ],
+        vec![
+            json!("Sans cote"),
+            json!(26.0),
+            json!("Achats • renseigner une valeur unitaire en L"),
+        ],
+    ];
+    let bilan_ws = parse_worksheet(RawWorksheetGrid {
+        meta: WorksheetMeta {
+            sheet_id: 1,
+            title: "Bilan".to_string(),
+            index: 0,
+            row_count: 30,
+            column_count: 7,
+        },
+        rows: merge_formatted_and_raw_rows(&bilan_fmt, &bilan_raw),
+    });
+
+    // 2. Mensuel with upcoming Feb 2027 Prévu rows
+    let mensuel_fmt = vec![
+        vec![
+            json!("Mois"),
+            json!("Participant"),
+            json!("Cotisation"),
+            json!("Report"),
+            json!("Achats avancés"),
+            json!("Autres avances"),
+            json!("Versé"),
+            json!("À verser"),
+            json!("Crédit futur"),
+            json!("Situation"),
+        ],
+        vec![
+            json!("Jan 2027"),
+            json!("Kevin"),
+            json!("250.00 €"),
+            json!("0.00 €"),
+            json!("0.00 €"),
+            json!("22.00 €"),
+            json!(""),
+            json!("228.00 €"),
+            json!("0.00 €"),
+            json!("Prévu"),
+        ],
+        vec![
+            json!("Feb 2027"),
+            json!("Kim"),
+            json!("250.00 €"),
+            json!("-4.22 €"),
+            json!("0.00 €"),
+            json!("0.00 €"),
+            json!(""),
+            json!("245.78 €"),
+            json!("0.00 €"),
+            json!("Prévu"),
+        ],
+        vec![
+            json!("Feb 2027"),
+            json!("Kevin"),
+            json!("250.00 €"),
+            json!("228.00 €"),
+            json!("0.00 €"),
+            json!("0.00 €"),
+            json!(""),
+            json!("478.00 €"),
+            json!("0.00 €"),
+            json!("Prévu"),
+        ],
+    ];
+    let mensuel_raw = vec![
+        vec![
+            json!("Mois"),
+            json!("Participant"),
+            json!("Cotisation"),
+            json!("Report"),
+            json!("Achats avancés"),
+            json!("Autres avances"),
+            json!("Versé"),
+            json!("À verser"),
+            json!("Crédit futur"),
+            json!("Situation"),
+        ],
+        vec![
+            json!("Jan 2027"),
+            json!("Kevin"),
+            json!(250.0),
+            json!(0.0),
+            json!(0.0),
+            json!(22.0),
+            json!(""),
+            json!(228.0),
+            json!(0.0),
+            json!("Prévu"),
+        ],
+        vec![
+            json!("Feb 2027"),
+            json!("Kim"),
+            json!(250.0),
+            json!(-4.22),
+            json!(0.0),
+            json!(0.0),
+            json!(""),
+            json!(245.78),
+            json!(0.0),
+            json!("Prévu"),
+        ],
+        vec![
+            json!("Feb 2027"),
+            json!("Kevin"),
+            json!(250.0),
+            json!(228.0),
+            json!(0.0),
+            json!(0.0),
+            json!(""),
+            json!(478.0),
+            json!(0.0),
+            json!("Prévu"),
+        ],
+    ];
+    let mensuel_ws = parse_worksheet(RawWorksheetGrid {
+        meta: WorksheetMeta {
+            sheet_id: 3,
+            title: "Mensuel".to_string(),
+            index: 2,
+            row_count: 20,
+            column_count: 10,
+        },
+        rows: merge_formatted_and_raw_rows(&mensuel_fmt, &mensuel_raw),
+    });
+
+    // 3. Stock sheet with Cardmarket hyperlink
+    let stock_fmt = vec![
+        vec![json!("Montant en stock"), json!("17,584.11 €")],
+        vec![
+            json!("Nom"),
+            json!("Langue"),
+            json!("Quantité"),
+            json!("Lien Cardmarket"),
+            json!("Prix d’achat / unité"),
+            json!("Édition"),
+            json!("Type de stock"),
+            json!("Jeu"),
+            json!("Lot"),
+            json!("Coût en stock"),
+        ],
+        vec![
+            json!("Display • The First Chapter"),
+            json!("EN"),
+            json!("1"),
+            json!("Cardmarket ↗"),
+            json!("145.11 €"),
+            json!("The First Chapter"),
+            json!("Scellé"),
+            json!("Lorcana"),
+            json!("L006"),
+            json!("145.11 €"),
+        ],
+    ];
+    let stock_raw = vec![
+        vec![json!("Montant en stock"), json!(17584.11)],
+        vec![
+            json!("Nom"),
+            json!("Langue"),
+            json!("Quantité"),
+            json!("Lien Cardmarket"),
+            json!("Prix d’achat / unité"),
+            json!("Édition"),
+            json!("Type de stock"),
+            json!("Jeu"),
+            json!("Lot"),
+            json!("Coût en stock"),
+        ],
+        vec![
+            json!("Display • The First Chapter"),
+            json!("EN"),
+            json!(1.0),
+            json!("Cardmarket ↗"),
+            json!(145.11),
+            json!("The First Chapter"),
+            json!("Scellé"),
+            json!("Lorcana"),
+            json!("L006"),
+            json!(145.11),
+        ],
+    ];
+    let stock_links = vec![
+        vec![None, None],
+        vec![None; 10],
+        vec![
+            None,
+            None,
+            None,
+            Some("https://www.cardmarket.com/fr/Lorcana/Products/Booster-Boxes/The-First-Chapter-Booster-Box?language=1".to_string()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ],
+    ];
+    let stock_ws = parse_worksheet(RawWorksheetGrid {
+        meta: WorksheetMeta {
+            sheet_id: 2,
+            title: "Stock".to_string(),
+            index: 1,
+            row_count: 55,
+            column_count: 10,
+        },
+        rows: merge_formatted_raw_formula_and_links(&stock_fmt, &stock_raw, &[], &stock_links),
+    });
+
+    let snap = kk_tcg_dashboard::models::WorkbookSnapshot {
+        spreadsheet_id: "test".to_string(),
+        spreadsheet_title: "Archon Updated".to_string(),
+        synced_at: Utc::now(),
+        worksheets: vec![bilan_ws, stock_ws, mensuel_ws],
+    };
+
+    let dash = build_dashboard(&snap, &HashMap::new(), false);
+    assert_eq!(dash.active_period.as_deref(), Some("January 2027"));
+    assert!(dash
+        .portfolio
+        .iter()
+        .any(|p| p.label == "Achats" && p.formatted_value == "15,133.43 €"));
+    assert_eq!(dash.bank_balance.formatted_value, "-508.44 €");
+    assert_eq!(dash.bank_balance.tone, "negative");
+    assert_eq!(dash.a_verser.formatted_value, "655.44 €");
+    assert_eq!(dash.a_verser.details.len(), 2);
+    assert_eq!(dash.a_venir.numeric_value, Some(500.0));
+    assert!(dash.whats_next.iter().any(|w| w.badge == "À verser"));
+    assert!(dash
+        .whats_next
+        .iter()
+        .any(|w| w.badge == "Contrôle" && w.title.contains("Sans cote")));
+    assert!(dash.whats_next.iter().any(|w| w.badge == "À venir"));
+    assert_eq!(dash.stock_items.len(), 1);
+    assert_eq!(
+        dash.stock_items[0].cardmarket_url.as_deref(),
+        Some("https://www.cardmarket.com/fr/Lorcana/Products/Booster-Boxes/The-First-Chapter-Booster-Box?language=1")
+    );
+
+    // Verify Analyse aggregation from Stock
+    let analysis = kk_tcg_dashboard::dashboard::build_analysis(&snap, &HashMap::new(), None, false);
+    assert_eq!(analysis.total_items, 1);
+    assert!((analysis.total_stock_cost_eur - 145.11).abs() < 0.01);
+    assert_eq!(analysis.by_game.len(), 1);
+    assert_eq!(analysis.by_game[0].label, "Lorcana");
+    assert_eq!(analysis.top_concentrations.len(), 1);
+    assert_eq!(dash.participant_statuses.len(), 2);
+    assert!(!dash.participant_statuses[0].is_paid);
+    assert_eq!(dash.portfolio_by_game.len(), 1);
+}
+
+#[tokio::test]
+async fn test_next_targets_crud() {
+    let fail_mode = Arc::new(AtomicBool::new(false));
+    let base_url = spawn_mock_google_server(fail_mode).await;
+    let (app, _state) = build_test_app(&base_url).await;
+
+    // 1. Create a Next Target
+    let create_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/targets")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "title": "Luffy Gear 5 Manga",
+                        "game": "One Piece",
+                        "target_type": "Single",
+                        "target_price_eur": 2500.0,
+                        "priority": "High",
+                        "link_url": "https://www.cardmarket.com/fr/OnePiece"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::OK);
+    let created: Value = serde_json::from_slice(
+        &axum::body::to_bytes(create_resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let id = created["id"].as_i64().unwrap();
+    assert_eq!(created["title"], json!("Luffy Gear 5 Manga"));
+
+    // 2. List targets
+    let list_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/targets")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let list: Value = serde_json::from_slice(
+        &axum::body::to_bytes(list_resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    // 3. Delete target
+    let del_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/targets/{id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), StatusCode::OK);
+}
