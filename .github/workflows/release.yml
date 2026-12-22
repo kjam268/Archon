@@ -39,7 +39,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Build, sign & publish Tauri v2 release + latest.json
         uses: tauri-apps/tauri-action@v0
@@ -50,7 +50,19 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Archon v__VERSION__"
-          releaseBody: "Download the macOS (.dmg) or Windows (.exe / .msi) installer below. Existing desktop installations will auto-update via latest.json."
+          releaseBody: |
+            ## Download Archon v__VERSION__
+
+            Prefer a simpler download page? Visit **[kjam268.github.io/Archon](https://kjam268.github.io/Archon/)** (auto-detects your OS).
+
+            | Platform | Direct Installer | First-Launch Tip |
+            | :--- | :--- | :--- |
+            | **macOS (Apple Silicon)** | **[Download Archon_v__VERSION__ (.dmg)](https://github.com/kjam268/Archon/releases/download/v__VERSION__/Archon___VERSION___aarch64.dmg)** | Drag to **Applications**, then **Right-click → Open → Open** once |
+            | **Windows (64-bit)** | **[Download Archon_v__VERSION__ (.exe)](https://github.com/kjam268/Archon/releases/download/v__VERSION__/Archon___VERSION___x64-setup.exe)** *(or [.msi](https://github.com/kjam268/Archon/releases/download/v__VERSION__/Archon___VERSION___x64_en-US.msi))* | On SmartScreen popup, click **More info → Run anyway** |
+
+            > **Already have Archon installed?** You don't need to download anything manually—open Archon and click **Update to v__VERSION__ & Restart** in the top banner (or **Settings → Check for Updates**).
+
+            *(The `.sig`, `.app.tar.gz`, and `latest.json` files in Assets below are used automatically by the signed auto-updater.)*
           releaseDraft: ${{ github.ref_type != 'tag' }}
           prerelease: false
           args: ${{ matrix.args }}

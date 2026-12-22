@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Archon — Download for macOS &amp; Windows</title>
+  <link rel="icon" type="image/png" href="./logo.png" />
+  <style>
+    :root {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-2: #1e293b;
+      --border: #263244;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #60a5fa;
+      --green: #10b981;
+      --radius: 14px;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--font);
+      background: radial-gradient(circle at top center, #172554 0%, var(--bg) 52%);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    .container {
+      max-width: 1020px;
+      margin: 0 auto;
+      padding: 36px 20px 64px;
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 48px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: var(--text);
+      font-weight: 800;
+      font-size: 18px;
+    }
+    .brand img {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      object-fit: contain;
+    }
+    .nav-links {
+      display: flex;
+      gap: 18px;
+      font-size: 14px;
+    }
+    .nav-links a {
+      color: var(--muted);
+      text-decoration: none;
+      font-weight: 500;
+    }
+    .nav-links a:hover { color: var(--text); }
+
+    .hero {
+      text-align: center;
+      max-width: 760px;
+      margin: 0 auto 42px;
+    }
+    .version-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 14px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.32);
+      color: #6ee7b7;
+      font-size: 12.5px;
+      font-weight: 600;
+      margin-bottom: 18px;
+    }
+    h1 {
+      margin: 0 0 14px;
+      font-size: clamp(32px, 5vw, 48px);
+      line-height: 1.12;
+      letter-spacing: -0.025em;
+    }
+    .hero p {
+      margin: 0 0 28px;
+      color: var(--muted);
+      font-size: 17px;
+    }
+    .cta-row {
+      display: flex;
+      justify-content: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 13px 24px;
+      border-radius: 10px;
+      font-size: 15px;
+      font-weight: 700;
+      text-decoration: none;
+      transition: transform 0.14s ease, background 0.14s ease;
+    }
+    .btn:hover { transform: translateY(-1px); }
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+      box-shadow: 0 10px 26px rgba(59, 130, 246, 0.35);
+    }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .sub-links {
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .sub-links a { color: #93c5fd; text-decoration: none; }
+    .sub-links a:hover { text-decoration: underline; }
+
+    .video-frame {
+      margin: 34px auto 48px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 10px;
+      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.45);
+    }
+    .video-frame video {
+      width: 100%;
+      border-radius: 10px;
+      display: block;
+      background: #020617;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+      margin-bottom: 42px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+    }
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 16px;
+    }
+    .card p, .card li {
+      margin: 0;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .card ol {
+      padding-left: 18px;
+      margin: 8px 0 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .section-title {
+      font-size: 22px;
+      margin: 0 0 16px;
+      letter-spacing: -0.015em;
+    }
+    .footer {
+      text-align: center;
+      margin-top: 48px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .footer a { color: #93c5fd; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="nav">
+      <a class="brand" href="https://github.com/kjam268/Archon">
+        <img src="./logo.png" alt="Archon logo" />
+        <span>Archon</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#install">Install Guide</a>
+        <a href="https://github.com/kjam268/Archon/releases">All Releases</a>
+        <a href="https://github.com/kjam268/Archon/blob/main/documentation/00_INDEX.md">Docs</a>
+        <a href="https://github.com/kjam268/Archon">GitHub</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <div id="version-pill" class="version-pill">Checking latest release…</div>
+      <h1>Your Private Google Sheets &amp; TCG Portfolio Dashboard</h1>
+      <p>
+        Built in Rust &amp; Tauri v2. Safe Write Mode with formula protection, live EUR market prices across 6 TCGs (-20% Cardmarket adjustment), and signed automatic updates.
+      </p>
+      <div class="cta-row">
+        <a id="primary-dl" class="btn btn-primary" href="https://github.com/kjam268/Archon/releases/latest">
+          Download Latest Release
+        </a>
+        <a id="secondary-dl" class="btn btn-secondary" href="https://github.com/kjam268/Archon/releases/latest">
+          View All Installers
+        </a>
+      </div>
+      <div class="sub-links">
+        Also available: <a id="mac-link" href="https://github.com/kjam268/Archon/releases/latest">macOS (.dmg)</a>
+        · <a id="win-exe-link" href="https://github.com/kjam268/Archon/releases/latest">Windows (.exe)</a>
+        · <a id="win-msi-link" href="https://github.com/kjam268/Archon/releases/latest">Windows (.msi)</a>
+      </div>
+    </section>
+
+    <div class="video-frame">
+      <video controls playsinline preload="metadata">
+        <source src="./Archon.m4v" type="video/mp4" />
+      </video>
+    </div>
+
+    <h2 class="section-title">Highlights</h2>
+    <div class="grid-3">
+      <div class="card">
+        <h3>Interactive Portfolio &amp; Analyse</h3>
+        <p>Switch between Donut, Graph, Cards, and Treemap views, track exposure by game, Sealed vs. Singles, and top gainers/watchlist.</p>
+      </div>
+      <div class="card">
+        <h3>Safe Write Mode</h3>
+        <p>Add rows, edit prices, and record monthly versements directly to Google Sheets while formulas remain automatically locked.</p>
+      </div>
+      <div class="card">
+        <h3>Live EUR Card Prices</h3>
+        <p>Daily TCGCSV prices across One Piece, Lorcana, DBZ Fusion World, Riftbound, Pokémon &amp; Star Wars Unlimited with hoverable card visuals.</p>
+      </div>
+    </div>
+
+    <h2 id="install" class="section-title">First-Time Installation</h2>
+    <div class="grid-3">
+      <div class="card">
+        <h3>1. macOS</h3>
+        <ol>
+          <li>Open the downloaded <strong>.dmg</strong> and drag <strong>Archon</strong> to <strong>Applications</strong>.</li>
+          <li>First launch only: open <strong>Applications</strong>, <strong>Right-click Archon → Open → Open</strong>.</li>
+        </ol>
+      </div>
+      <div class="card">
+        <h3>1. Windows</h3>
+        <ol>
+          <li>Double-click the downloaded <strong>-setup.exe</strong> installer.</li>
+          <li>If Windows SmartScreen appears, click <strong>More info → Run anyway</strong>.</li>
+        </ol>
+      </div>
+      <div class="card">
+        <h3>2. Connect in Settings</h3>
+        <ol>
+          <li>Open <strong>Settings</strong> and save your Google OAuth Client ID &amp; Secret (stored in OS Keychain).</li>
+          <li>Click <strong>Connect Google Account</strong> (tick the Sheets box) and paste your Google Sheet URL.</li>
+        </ol>
+      </div>
+    </div>
+
+    <footer class="footer">
+      Archon · Open Source Rust &amp; Tauri v2 Desktop App ·
+      <a href="https://github.com/kjam268/Archon">View Source on GitHub</a>
+    </footer>
+  </div>
+
+  <script>
+    (async function () {
+      const ua = navigator.userAgent || '';
+      const isMac = /Mac|Macintosh/i.test(ua);
+      const isWin = /Windows/i.test(ua);
+      const pill = document.getElementById('version-pill');
+      const primary = document.getElementById('primary-dl');
+      const secondary = document.getElementById('secondary-dl');
+      const macLink = document.getElementById('mac-link');
+      const winExeLink = document.getElementById('win-exe-link');
+      const winMsiLink = document.getElementById('win-msi-link');
+
+      try {
+        const resp = await fetch('https://api.github.com/repos/kjam268/Archon/releases/latest');
+        if (!resp.ok) throw new Error('No published release yet');
+        const rel = await resp.json();
+        const tag = rel.tag_name || 'latest';
+        const assets = rel.assets || [];
+
+        const dmg = assets.find((a) => a.name.endsWith('.dmg'));
+        const exe = assets.find((a) => a.name.endsWith('-setup.exe'));
+        const msi = assets.find((a) => a.name.endsWith('.msi'));
+
+        pill.textContent = `Latest Release: ${tag} · Signed Auto-Updates Included`;
+        if (dmg) macLink.href = dmg.browser_download_url;
+        if (exe) winExeLink.href = exe.browser_download_url;
+        if (msi) winMsiLink.href = msi.browser_download_url;
+
+        if (isMac && dmg) {
+          primary.textContent = `Download for macOS (${tag})`;
+          primary.href = dmg.browser_download_url;
+          if (exe) {
+            secondary.textContent = 'Download for Windows (.exe)';
+            secondary.href = exe.browser_download_url;
+          }
+        } else if (isWin && exe) {
+          primary.textContent = `Download for Windows (${tag})`;
+          primary.href = exe.browser_download_url;
+          if (dmg) {
+            secondary.textContent = 'Download for macOS (.dmg)';
+            secondary.href = dmg.browser_download_url;
+          }
+        }
+      } catch {
+        pill.textContent = 'Archon Desktop · macOS & Windows';
+      }
+    })();
+  </script>
+</body>
+</html>
