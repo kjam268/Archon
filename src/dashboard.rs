@@ -4,8 +4,9 @@ use crate::models::{
     AnalysisResponse, BreakdownBucket, CashSummaryCard, CellData, CellValue, ChartPoint,
     ChartSeries, ColumnMeta, ColumnType, DashboardResponse, DashboardStockItem,
     ExpectedWorksheetState, KeyValueItem, KpiCard, ParsedWorksheet, ParticipantPaymentStatus,
-    PortfolioSlice, TrendAssetItem, WhatsNextItem, WorkbookSnapshot, WorksheetDataResponse,
-    WorksheetPreview, WorksheetsOverviewResponse, EDITABLE_WORKSHEET_KEYS, EXPECTED_WORKSHEETS,
+    PortfolioHistoryPoint, PortfolioSlice, TrendAssetItem, WhatsNextItem, WorkbookSnapshot,
+    WorksheetDataResponse, WorksheetPreview, WorksheetsOverviewResponse, EDITABLE_WORKSHEET_KEYS,
+    EXPECTED_WORKSHEETS,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -791,6 +792,7 @@ pub fn build_dashboard(
         portfolio,
         portfolio_by_game,
         portfolio_by_type,
+        portfolio_curve: Vec::new(),
         bank_balance,
         a_verser,
         participant_statuses,
@@ -804,6 +806,146 @@ pub fn build_dashboard(
         missing_worksheets,
         available_worksheets,
     }
+}
+
+/// Parses `DD/MM/YYYY` or `YYYY-MM-DD` into canonical ISO `YYYY-MM-DD`.
+fn parse_to_iso_date(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    let b = t.as_bytes();
+    if b.len() >= 10
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && (b[4] == b'-' || b[4] == b'/')
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && (b[7] == b'-' || b[7] == b'/')
+        && b[8..10].iter().all(u8::is_ascii_digit)
+    {
+        return Some(format!("{}-{}-{}", &t[0..4], &t[5..7], &t[8..10]));
+    }
+    if b.len() >= 10
+        && b[0..2].iter().all(u8::is_ascii_digit)
+        && (b[2] == b'/' || b[2] == b'-')
+        && b[3..5].iter().all(u8::is_ascii_digit)
+        && (b[5] == b'/' || b[5] == b'-')
+        && b[6..10].iter().all(u8::is_ascii_digit)
+    {
+        return Some(format!("{}-{}-{}", &t[6..10], &t[3..5], &t[0..2]));
+    }
+    None
+}
+
+/// Builds a chronological stock evolution curve from dated `Achats` & `Ventes` entries
+/// merged with daily SQLite `portfolio_history` snapshots.
+pub fn build_portfolio_curve(
+    snapshot: &WorkbookSnapshot,
+    mapping: &HashMap<String, String>,
+    db_snapshots: &[(String, f64, Option<f64>)],
+    current_stock_cost_eur: f64,
+    current_market_eur: Option<f64>,
+) -> Vec<PortfolioHistoryPoint> {
+    use std::collections::BTreeMap;
+
+    // 1. Collect chronological cost deltas from dated Achats (+) and dated Ventes (-)
+    let mut deltas_by_date: BTreeMap<String, f64> = BTreeMap::new();
+
+    if let Some(achats) = resolve_worksheet(snapshot, mapping, "achats") {
+        let date_col = achats
+            .columns
+            .iter()
+            .find(|c| normalize_name(&c.name).contains("date"))
+            .map(|c| c.index);
+        let cost_col = achats
+            .columns
+            .iter()
+            .find(|c| normalize_name(&c.name).contains("cout du lot"))
+            .map(|c| c.index);
+
+        if let (Some(dc), Some(cc)) = (date_col, cost_col) {
+            for row in &achats.rows {
+                if let (Some(iso), Some(cost)) = (
+                    row.get(dc).and_then(|c| parse_to_iso_date(&c.formatted)),
+                    row.get(cc).and_then(|c| c.as_f64()),
+                ) {
+                    if cost > 0.0 {
+                        *deltas_by_date.entry(iso).or_insert(0.0) += cost;
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(ventes) = resolve_worksheet(snapshot, mapping, "ventes") {
+        let date_col = ventes
+            .columns
+            .iter()
+            .find(|c| normalize_name(&c.name).contains("date"))
+            .map(|c| c.index);
+        let sold_cost_col = ventes
+            .columns
+            .iter()
+            .find(|c| {
+                let n = normalize_name(&c.name);
+                n.contains("cout vendu") || n.contains("vente nette")
+            })
+            .map(|c| c.index);
+
+        if let (Some(dc), Some(sc)) = (date_col, sold_cost_col) {
+            for row in &ventes.rows {
+                if let (Some(iso), Some(cost)) = (
+                    row.get(dc).and_then(|c| parse_to_iso_date(&c.formatted)),
+                    row.get(sc).and_then(|c| c.as_f64()),
+                ) {
+                    if cost > 0.0 {
+                        *deltas_by_date.entry(iso).or_insert(0.0) -= cost;
+                    }
+                }
+            }
+        }
+    }
+
+    // Reconstruct running cost anchored to current_stock_cost_eur
+    let total_dated_delta: f64 = deltas_by_date.values().sum();
+    let baseline = (current_stock_cost_eur - total_dated_delta).max(0.0);
+
+    let mut points_map: BTreeMap<String, (f64, Option<f64>)> = BTreeMap::new();
+    if !deltas_by_date.is_empty() && baseline > 0.01 {
+        points_map.insert("0000-00-00".to_string(), (baseline, None));
+    }
+
+    let mut running = baseline;
+    for (date, delta) in deltas_by_date {
+        running = (running + delta).max(0.0);
+        points_map.insert(date, (running, None));
+    }
+
+    // 2. Overlay daily SQLite snapshots (which include exact daily cost + live market value)
+    for (date, cost, mkt) in db_snapshots {
+        points_map.insert(date.clone(), (*cost, *mkt));
+    }
+
+    // 3. Always include today's latest snapshot
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    if current_stock_cost_eur > 0.0 || current_market_eur.is_some() {
+        points_map.insert(today, (current_stock_cost_eur, current_market_eur));
+    }
+
+    points_map
+        .into_iter()
+        .map(|(date, (cost, mkt))| {
+            let label = if date == "0000-00-00" {
+                "Initial Stock".to_string()
+            } else {
+                format_date_display(&date)
+            };
+            PortfolioHistoryPoint {
+                date,
+                label,
+                cost_eur: cost,
+                cost_formatted: format_currency_eur(cost),
+                market_eur: mkt,
+                market_formatted: mkt.map(format_currency_eur),
+            }
+        })
+        .collect()
 }
 
 fn extract_portfolio_slices(ws: &ParsedWorksheet) -> (Vec<PortfolioSlice>, Vec<PortfolioSlice>) {

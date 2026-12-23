@@ -637,6 +637,56 @@ impl SyncService {
         Ok(())
     }
 
+    /// Upserts today's daily stock cost & live market snapshot into `portfolio_history`.
+    pub async fn record_daily_portfolio_snapshot(
+        &self,
+        stock_cost_eur: f64,
+        stock_market_eur: Option<f64>,
+    ) -> Result<(), AppError> {
+        if stock_cost_eur <= 0.0 && stock_market_eur.is_none() {
+            return Ok(());
+        }
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let now = Utc::now().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO portfolio_history (snapshot_date, stock_cost_eur, stock_market_eur, updated_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(snapshot_date) DO UPDATE SET
+                stock_cost_eur = excluded.stock_cost_eur,
+                stock_market_eur = COALESCE(excluded.stock_market_eur, portfolio_history.stock_market_eur),
+                updated_at = excluded.updated_at",
+        )
+        .bind(&today)
+        .bind(stock_cost_eur)
+        .bind(stock_market_eur)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn load_portfolio_history(
+        &self,
+    ) -> Result<Vec<(String, f64, Option<f64>)>, AppError> {
+        let rows = sqlx::query(
+            "SELECT snapshot_date, stock_cost_eur, stock_market_eur
+             FROM portfolio_history ORDER BY snapshot_date ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                (
+                    r.get("snapshot_date"),
+                    r.get("stock_cost_eur"),
+                    r.get("stock_market_eur"),
+                )
+            })
+            .collect())
+    }
+
     /// Spawns the background auto-refresh task.
     /// Dynamically checks the configured refresh interval so changes take effect without restart.
     pub fn spawn_auto_sync(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {

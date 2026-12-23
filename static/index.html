@@ -26,90 +26,90 @@
         </div>
         <div class="brand-text">
           <span class="brand-name">Archon</span>
-          <span class="brand-sub">Financial Dashboard</span>
+          <span class="brand-sub" data-i18n="brand.sub">Financial Dashboard</span>
         </div>
-        <button id="sidebar-close" class="icon-btn mobile-only" type="button" aria-label="Close navigation">
+        <button id="sidebar-close" class="icon-btn mobile-only" type="button" aria-label="Close navigation" data-i18n-aria="nav.close_menu">
           ✕
         </button>
       </div>
 
       <nav class="sidebar-nav">
         <div class="nav-group">
-          <div class="nav-group-label">Overview</div>
+          <div class="nav-group-label" data-i18n="nav.overview">Overview</div>
           <a href="#dashboard" class="nav-link" data-route="dashboard">
             <span class="nav-icon" aria-hidden="true">◈</span>
-            <span class="nav-label">Dashboard</span>
+            <span class="nav-label" data-i18n="nav.dashboard">Dashboard</span>
           </a>
           <a href="#analyse" class="nav-link" data-route="analyse">
             <span class="nav-icon" aria-hidden="true">◔</span>
-            <span class="nav-label">Analyse</span>
+            <span class="nav-label" data-i18n="nav.analyse">Analytics</span>
           </a>
           <a href="#market" class="nav-link" data-route="market">
             <span class="nav-icon" aria-hidden="true">€</span>
-            <span class="nav-label">Market Prices</span>
+            <span class="nav-label" data-i18n="nav.market">Market Prices</span>
           </a>
         </div>
 
         <div class="nav-group">
-          <div class="nav-group-label">Workbook Sheets</div>
+          <div class="nav-group-label" data-i18n="nav.sheets">Workbook Sheets</div>
           <div id="expected-nav-list">
             <a href="#sheet/bilan" class="nav-link" data-route="sheet/bilan" data-sheet-key="bilan">
               <span class="nav-icon" aria-hidden="true">▤</span>
-              <span class="nav-label">Bilan</span>
+              <span class="nav-label" data-i18n="sheet.bilan">Balance Sheet</span>
               <span class="sheet-dot" data-dot="bilan"></span>
             </a>
             <a href="#sheet/stock" class="nav-link" data-route="sheet/stock" data-sheet-key="stock">
               <span class="nav-icon" aria-hidden="true">◫</span>
-              <span class="nav-label">Stock</span>
+              <span class="nav-label" data-i18n="sheet.stock">Inventory</span>
               <span class="sheet-dot" data-dot="stock"></span>
             </a>
             <a href="#sheet/achats" class="nav-link" data-route="sheet/achats" data-sheet-key="achats">
               <span class="nav-icon" aria-hidden="true">↘</span>
-              <span class="nav-label">Achats</span>
+              <span class="nav-label" data-i18n="sheet.achats">Purchases</span>
               <span class="sheet-dot" data-dot="achats"></span>
             </a>
             <a href="#sheet/ventes" class="nav-link" data-route="sheet/ventes" data-sheet-key="ventes">
               <span class="nav-icon" aria-hidden="true">↗</span>
-              <span class="nav-label">Ventes</span>
+              <span class="nav-label" data-i18n="sheet.ventes">Sales</span>
               <span class="sheet-dot" data-dot="ventes"></span>
             </a>
             <a href="#sheet/frais" class="nav-link" data-route="sheet/frais" data-sheet-key="frais">
               <span class="nav-icon" aria-hidden="true">◎</span>
-              <span class="nav-label">Frais</span>
+              <span class="nav-label" data-i18n="sheet.frais">Expenses</span>
               <span class="sheet-dot" data-dot="frais"></span>
             </a>
             <a href="#sheet/reglages" class="nav-link" data-route="sheet/reglages" data-sheet-key="reglages">
               <span class="nav-icon" aria-hidden="true">⚙</span>
-              <span class="nav-label">Réglages</span>
+              <span class="nav-label" data-i18n="sheet.reglages">Workbook Rules</span>
               <span class="sheet-dot" data-dot="reglages"></span>
             </a>
           </div>
         </div>
 
         <div id="extra-sheets-group" class="nav-group" hidden>
-          <div class="nav-group-label">Additional Sheets</div>
+          <div class="nav-group-label" data-i18n="nav.additional_sheets">Additional Sheets</div>
           <div id="extra-nav-list"></div>
         </div>
 
         <div class="nav-group">
-          <div class="nav-group-label">Workspace</div>
+          <div class="nav-group-label" data-i18n="nav.workspace">Workspace</div>
           <a href="#explorer" class="nav-link" data-route="explorer">
             <span class="nav-icon" aria-hidden="true">⊞</span>
-            <span class="nav-label">Workbook Explorer</span>
+            <span class="nav-label" data-i18n="nav.explorer">Workbook Explorer</span>
           </a>
           <a href="#settings" class="nav-link" data-route="settings">
             <span class="nav-icon" aria-hidden="true">⚡</span>
-            <span class="nav-label">Settings</span>
+            <span class="nav-label" data-i18n="nav.settings">Settings</span>
           </a>
         </div>
       </nav>
 
       <div class="sidebar-footer">
-        <div id="mode-pill" class="readonly-pill" title="Safe Write Mode: edit input sheets with formula protection">
+        <div id="mode-pill" class="readonly-pill" title="Safe Write Mode: edit input sheets with formula protection" data-i18n-title="mode.pill_title">
           <span id="mode-icon" class="lock-icon" aria-hidden="true">🔒</span>
-          <span id="mode-text">Checking mode…</span>
+          <span id="mode-text" data-i18n="mode.checking">Checking mode…</span>
         </div>
-        <button id="theme-toggle" class="btn-subtle" type="button" aria-label="Toggle color theme">
+        <button id="theme-toggle" class="btn-subtle" type="button" aria-label="Toggle color theme" data-i18n="nav.toggle_theme">
           Toggle Theme
         </button>
       </div>
@@ -119,29 +119,29 @@
     <div class="main-column">
       <header class="topbar">
         <div class="topbar-left">
-          <button id="sidebar-open" class="icon-btn mobile-only" type="button" aria-label="Open navigation">
+          <button id="sidebar-open" class="icon-btn mobile-only" type="button" aria-label="Open navigation" data-i18n-aria="nav.open_menu">
             ☰
           </button>
           <div>
-            <h1 id="page-title" class="page-title">Dashboard</h1>
-            <p id="spreadsheet-subtitle" class="page-subtitle">Google Sheets Source of Truth</p>
+            <h1 id="page-title" class="page-title" data-i18n="nav.dashboard">Dashboard</h1>
+            <p id="spreadsheet-subtitle" class="page-subtitle" data-i18n="topbar.default_subtitle">Google Sheets Source of Truth</p>
           </div>
         </div>
 
         <div class="topbar-right">
           <div id="connection-badge" class="status-badge status-disconnected" role="status">
             <span class="status-dot"></span>
-            <span id="connection-badge-text">Checking...</span>
+            <span id="connection-badge-text" data-i18n="status.checking">Checking...</span>
           </div>
 
           <div class="sync-meta" aria-live="polite">
-            <span id="last-sync-text" class="sync-timestamp">Not synced yet</span>
+            <span id="last-sync-text" class="sync-timestamp" data-i18n="sync.not_yet">Not synced yet</span>
             <span id="auto-sync-text" class="sync-interval">Auto: 60s</span>
           </div>
 
           <button id="refresh-btn" class="btn btn-primary" type="button">
             <span id="refresh-spinner" class="spinner" hidden aria-hidden="true"></span>
-            <span id="refresh-label">Refresh</span>
+            <span id="refresh-label" data-i18n="sync.refresh">Refresh</span>
           </button>
         </div>
       </header>
@@ -157,6 +157,7 @@
   <!-- Visually hidden live region for accessible table sort announcements -->
   <div id="sr-status" class="visually-hidden" role="status" aria-live="polite"></div>
 
+  <script src="/i18n.js" defer></script>
   <script src="/app.js" defer></script>
 </body>
 </html>

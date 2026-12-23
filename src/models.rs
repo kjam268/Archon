@@ -273,6 +273,18 @@ pub struct PortfolioSlice {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortfolioHistoryPoint {
+    pub date: String,
+    pub label: String,
+    pub cost_eur: f64,
+    pub cost_formatted: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market_eur: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub market_formatted: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NextTarget {
     pub id: i64,
     pub title: String,
@@ -363,10 +375,12 @@ pub struct DashboardResponse {
     pub synced_at: DateTime<Utc>,
     pub is_stale: bool,
     pub active_period: Option<String>,
-    /// Section 1: Full-width Portfolio metrics & interactive composition slices.
+    /// Section 1: Full-width Portfolio metrics, interactive composition slices & evolution curve.
     pub portfolio: Vec<KpiCard>,
     pub portfolio_by_game: Vec<PortfolioSlice>,
     pub portfolio_by_type: Vec<PortfolioSlice>,
+    #[serde(default)]
+    pub portfolio_curve: Vec<PortfolioHistoryPoint>,
     /// Section 2: Current Money in the bank, À verser (with per-participant red/green status), À venir.
     pub bank_balance: CashSummaryCard,
     pub a_verser: CashSummaryCard,

@@ -57,7 +57,7 @@ jobs:
 
             | Platform | Direct Installer | First-Launch Tip |
             | :--- | :--- | :--- |
-            | **macOS (Apple Silicon)** | **[Download Archon_v__VERSION__ (.dmg)](https://github.com/kjam268/Archon/releases/download/v__VERSION__/Archon___VERSION___aarch64.dmg)** | Drag to **Applications**, then **Right-click → Open → Open** once |
+            | **macOS (Apple Silicon)** | **[Download Archon_v__VERSION__ (.dmg)](https://github.com/kjam268/Archon/releases/download/v__VERSION__/Archon___VERSION___aarch64.dmg)** | Drag to **Applications**. If macOS says *"is damaged"*, click **Cancel** and run `xattr -cr /Applications/Archon.app` in Terminal once |
             | **Windows (64-bit)** | **[Download Archon_v__VERSION__ (.exe)](https://github.com/kjam268/Archon/releases/download/v__VERSION__/Archon___VERSION___x64-setup.exe)** *(or [.msi](https://github.com/kjam268/Archon/releases/download/v__VERSION__/Archon___VERSION___x64_en-US.msi))* | On SmartScreen popup, click **More info → Run anyway** |
 
             > **Already have Archon installed?** You don't need to download anything manually—open Archon and click **Update to v__VERSION__ & Restart** in the top banner (or **Settings → Check for Updates**).

@@ -1578,3 +1578,26 @@ async fn test_manual_market_price_override_and_clear() {
     let map_after = market.load_manual_price_overrides().await.unwrap();
     assert!(map_after.is_empty());
 }
+
+#[test]
+fn test_portfolio_evolution_curve_chronological_order() {
+    use kk_tcg_dashboard::dashboard::build_portfolio_curve;
+
+    let snap = kk_tcg_dashboard::models::WorkbookSnapshot {
+        spreadsheet_id: "test".to_string(),
+        spreadsheet_title: "Curve Test".to_string(),
+        synced_at: Utc::now(),
+        worksheets: vec![],
+    };
+    let history = vec![
+        ("2026-12-01".to_string(), 10000.0, Some(11200.0)),
+        ("2026-12-15".to_string(), 12500.0, Some(14100.0)),
+    ];
+
+    let curve = build_portfolio_curve(&snap, &HashMap::new(), &history, 17584.11, Some(19200.0));
+    assert!(curve.len() >= 3);
+    assert_eq!(curve[0].date, "2026-12-01");
+    assert_eq!(curve[0].label, "01/12/2026");
+    assert_eq!(curve[1].date, "2026-12-15");
+    assert!((curve.last().unwrap().cost_eur - 17584.11).abs() < 0.01);
+}

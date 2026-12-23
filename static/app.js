@@ -128,10 +128,10 @@ function setBanner(type, message, actionEl = null) {
 
 // --- Formatting Helpers ---
 function formatTimestamp(iso) {
-  if (!iso) return 'Not synced yet';
+  if (!iso) return t('sync.not_yet');
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString(undefined, {
+  return d.toLocaleString(getDateLocale(), {
     year: 'numeric',
     month: 'short',
     day: '2-digit',
@@ -158,7 +158,7 @@ async function refreshStatus() {
     state.status = await apiFetch('/api/status');
     renderTopbarStatus();
   } catch (err) {
-    setBanner('error', `Unable to reach backend server: ${err.message}`);
+    setBanner('error', t('sync.unreachable', { error: err.message }));
   }
 }
 
@@ -175,60 +175,54 @@ function renderTopbarStatus() {
   const spinner = document.getElementById('refresh-spinner');
 
   subtitle.textContent = s.spreadsheet_title
-    ? `${s.spreadsheet_title} · ${s.write_enabled ? 'Safe Write Mode' : 'Read-Only Mode'}`
-    : 'Google Sheets Source of Truth';
+    ? `${s.spreadsheet_title} · ${s.write_enabled ? t('mode.safe_write') : t('mode.readonly')}`
+    : t('topbar.default_subtitle');
 
   const modeIcon = document.getElementById('mode-icon');
   const modeText = document.getElementById('mode-text');
   if (modeIcon && modeText) {
     if (s.write_enabled) {
       modeIcon.textContent = '✏️';
-      modeText.textContent = 'Safe Write Mode';
+      modeText.textContent = t('mode.safe_write');
     } else if (s.authenticated) {
       modeIcon.textContent = '🔒';
-      modeText.textContent = 'Read-Only (Reconnect)';
+      modeText.textContent = t('mode.readonly_reconnect');
     } else {
       modeIcon.textContent = '🔒';
-      modeText.textContent = 'Not Connected';
+      modeText.textContent = t('mode.not_connected');
     }
   }
 
   lastSync.textContent = s.sync.last_synced_at
-    ? `Last synced: ${formatTimestamp(s.sync.last_synced_at)}`
-    : 'Not synced yet';
-  autoSync.textContent = `Auto-refresh: ${s.refresh_interval_secs}s`;
+    ? t('sync.last_synced', { time: formatTimestamp(s.sync.last_synced_at) })
+    : t('sync.not_yet');
+  autoSync.textContent = t('sync.auto', { secs: s.refresh_interval_secs });
 
   spinner.hidden = !s.sync.is_syncing;
   refreshBtn.disabled = s.sync.is_syncing || !s.authenticated || !s.spreadsheet_configured;
 
   if (!s.authenticated) {
     badge.className = 'status-badge status-disconnected';
-    badgeText.textContent = 'Google Disconnected';
+    badgeText.textContent = t('status.disconnected');
   } else if (!s.spreadsheet_configured) {
     badge.className = 'status-badge status-stale';
-    badgeText.textContent = 'No Spreadsheet';
+    badgeText.textContent = t('status.no_spreadsheet');
   } else if (s.sync.is_stale || s.sync.last_error) {
     badge.className = 'status-badge status-stale';
-    badgeText.textContent = s.sync.has_cached_data ? 'Cached (Stale)' : 'Sync Error';
+    badgeText.textContent = s.sync.has_cached_data ? t('status.cached_stale') : t('status.sync_error');
   } else if (s.sync.has_cached_data) {
     badge.className = 'status-badge status-connected';
-    badgeText.textContent = 'Connected · Live';
+    badgeText.textContent = t('status.connected_live');
   } else {
     badge.className = 'status-badge status-stale';
-    badgeText.textContent = 'Ready to Sync';
+    badgeText.textContent = t('status.ready_sync');
   }
 
   // Surface stale/sync error banner if cached data is outdated
   if (s.sync.last_error && s.sync.has_cached_data) {
-    setBanner(
-      'warning',
-      `Showing last successfully cached data. Latest refresh failed: ${s.sync.last_error}`
-    );
+    setBanner('warning', t('sync.stale_error', { error: s.sync.last_error }));
   } else if (s.sync.is_stale && s.sync.has_cached_data) {
-    setBanner(
-      'warning',
-      'Cached spreadsheet data may be outdated. Click Refresh to fetch the latest values from Google Sheets.'
-    );
+    setBanner('warning', t('sync.stale_warning'));
   }
 }
 
@@ -242,8 +236,8 @@ async function refreshSidebarOverview() {
         dot.className = `sheet-dot ${item.status}`;
         dot.title =
           item.status === 'missing'
-            ? `Missing worksheet: ${item.expected_name}`
-            : `Linked to "${item.resolved_name}"`;
+            ? t('sync.missing_ws_dot', { name: translateSheetTitle(item.key) })
+            : t('sync.linked_ws_dot', { name: item.resolved_name });
       }
     }
 
@@ -292,7 +286,7 @@ async function triggerManualRefresh() {
     await refreshStatus();
     await refreshSidebarOverview();
     await renderCurrentRoute();
-    setBanner('success', 'Synchronized latest values from Google Sheets (read-only).');
+    setBanner('success', t('sync.refreshed_banner'));
     setTimeout(() => {
       if (document.getElementById('global-banner')?.classList.contains('banner-success')) {
         setBanner(null);
@@ -300,7 +294,7 @@ async function triggerManualRefresh() {
     }, 3500);
   } catch (err) {
     await refreshStatus();
-    setBanner('error', `Refresh failed: ${err.message}`);
+    setBanner('error', t('sync.refresh_failed', { error: err.message }));
   } finally {
     spinner.hidden = true;
     btn.disabled = false;
@@ -462,8 +456,8 @@ function renderChartCard(series) {
       el(
         'div',
         {},
-        el('h3', { className: 'card-title', text: series.title }),
-        el('p', { className: 'card-subtitle', text: series.subtitle })
+        el('h3', { className: 'card-title', text: translateDomainLabel(series.title) }),
+        el('p', { className: 'card-subtitle', text: translateDomainLabel(series.subtitle) })
       )
     ),
     el('div', { className: 'chart-svg-wrap' }, svg)
@@ -621,17 +615,17 @@ function computePrefillValue(col, rows, sheetKey) {
   // Sequential Lot number (e.g. L509 -> L510) on Achats
   if (norm === 'lot' && normalizeHeaderName(sheetKey) === 'achats') {
     const nextLot = computeNextSequentialLot(rows, col.index);
-    if (nextLot) return { value: nextLot, hint: 'Auto-incremented' };
+    if (nextLot) return { value: nextLot, hint: t('prefill.auto_inc') };
   }
 
   // Date / Date achat -> Today (DD/MM/YYYY)
   if (col.col_type === 'date' || norm === 'date' || norm.startsWith('date ')) {
-    return { value: getTodayFormatted(), hint: 'Today' };
+    return { value: getTodayFormatted(), hint: t('prefill.today') };
   }
 
   // Quantité -> default 1
   if (norm === 'quantite' || norm === 'qte' || norm === 'qty') {
-    return { value: '1', hint: 'Default' };
+    return { value: '1', hint: t('prefill.default') };
   }
 
   return null;
@@ -690,13 +684,13 @@ function openRowEditorModal({
       const selectEl = el(
         'select',
         { className: 'select' },
-        el('option', { value: '', text: `— Select ${col.name} —` }),
+        el('option', { value: '', text: t('modal.select_col', { col: col.name }) }),
         ...dropdownOptions.map((opt) =>
           el('option', { value: opt, text: opt, selected: startVal === opt })
         ),
         el('option', {
           value: CUSTOM_SENTINEL,
-          text: '+ Other (type custom value)…',
+          text: t('modal.custom_opt'),
           selected: startVal !== '' && !inOptions,
         })
       );
@@ -705,7 +699,7 @@ function openRowEditorModal({
         type: 'text',
         className: 'input field-custom-input',
         value: !inOptions ? startVal : '',
-        placeholder: `Type new ${col.name}…`,
+        placeholder: t('modal.custom_ph', { col: col.name }),
         hidden: inOptions || startVal === '',
       });
 
@@ -723,7 +717,7 @@ function openRowEditorModal({
         type: 'text',
         className: 'input',
         value: startVal,
-        placeholder: `Enter ${col.name}…`,
+        placeholder: t('modal.enter_ph', { col: col.name }),
       });
       controlNode = inputEl;
       getValue = () => inputEl.value;
@@ -756,7 +750,7 @@ function openRowEditorModal({
   const submitBtn = el('button', {
     type: 'submit',
     className: 'btn btn-primary',
-    text: mode === 'add' ? 'Add Row to Google Sheets' : 'Save Changes',
+    text: mode === 'add' ? t('modal.row_add_btn') : t('modal.row_save_btn'),
   });
 
   const form = el(
@@ -774,7 +768,7 @@ function openRowEditorModal({
               method: 'POST',
               body: { values },
             });
-            setBanner('success', `Added new row to ${sheetTitle} and synced.`);
+            setBanner('success', t('modal.row_added', { sheet: sheetTitle }));
           } else {
             const updates = {};
             for (const item of fieldTrackers) {
@@ -797,7 +791,7 @@ function openRowEditorModal({
                 body: { updates, expected_values },
               }
             );
-            setBanner('success', `Updated row #${sheetRow} in ${sheetTitle} and synced.`);
+            setBanner('success', t('modal.row_updated', { row: sheetRow, sheet: sheetTitle }));
           }
           dialog.close();
           onSaved();
@@ -823,7 +817,7 @@ function openRowEditorModal({
       el('button', {
         type: 'button',
         className: 'btn btn-secondary',
-        text: 'Cancel',
+        text: t('common.cancel'),
         onClick: () => dialog.close(),
       })
     )
@@ -840,17 +834,20 @@ function openRowEditorModal({
         {},
         el('h3', {
           className: 'card-title',
-          text: mode === 'add' ? `Add Row — ${sheetTitle}` : `Edit Row #${sheetRow} — ${sheetTitle}`,
+          text:
+            mode === 'add'
+              ? t('modal.row_add_title', { sheet: sheetTitle })
+              : t('modal.row_edit_title', { row: sheetRow, sheet: sheetTitle }),
         }),
         el('p', {
           className: 'card-subtitle',
-          text: 'Only editable fields are shown; formula columns are calculated automatically by Google Sheets.',
+          text: t('modal.row_sub'),
         })
       ),
       el('button', {
         type: 'button',
         className: 'icon-btn',
-        'aria-label': 'Close',
+        'aria-label': t('common.close'),
         text: '✕',
         onClick: () => dialog.close(),
       })
@@ -899,16 +896,16 @@ function renderDataTableCard({
   const searchInput = el('input', {
     type: 'search',
     className: 'input search-input',
-    placeholder: 'Search rows…',
-    'aria-label': `Search ${title}`,
+    placeholder: t('table.search_ph'),
+    'aria-label': `${t('common.search')} ${title}`,
   });
 
   const activeFilters = new Map();
   const filterSelects = filterColumns.map(({ col, values }) => {
     const select = el(
       'select',
-      { className: 'select', 'aria-label': `Filter by ${col.name}` },
-      el('option', { value: '', text: `All ${col.name}` }),
+      { className: 'select', 'aria-label': `${col.name}` },
+      el('option', { value: '', text: t('table.all_col', { col: col.name }) }),
       ...values.map((v) => el('option', { value: v, text: v }))
     );
     select.addEventListener('change', () => {
@@ -918,7 +915,7 @@ function renderDataTableCard({
     return select;
   });
 
-  const rowCountEl = el('span', { className: 'row-count', text: `${rows.length} rows` });
+  const rowCountEl = el('span', { className: 'row-count', text: t('common.rows_count', { count: rows.length }) });
 
   // Build semantic table
   const theadRow = el('tr');
@@ -951,7 +948,7 @@ function renderDataTableCard({
     );
   }
   if (canWrite) {
-    theadRow.appendChild(el('th', { scope: 'col', text: 'Edit' }));
+    theadRow.appendChild(el('th', { scope: 'col', text: t('common.edit') }));
   }
 
   const tbody = el('tbody');
@@ -1011,11 +1008,11 @@ function renderDataTableCard({
       tr.appendChild(
         el(
           'td',
-          { dataset: { label: 'Edit' } },
+          { dataset: { label: t('common.edit') } },
           el('button', {
             type: 'button',
             className: 'btn btn-secondary btn-xs',
-            text: 'Edit',
+            text: t('common.edit'),
             onClick: () =>
               openRowEditorModal({
                 mode: 'edit',
@@ -1042,7 +1039,9 @@ function renderDataTableCard({
     { id: tableId, className: 'data-table' },
     el('caption', {
       id: captionId,
-      text: `${title} — ${canWrite ? 'Safe Write Mode (formulas locked)' : 'Read-only view from Google Sheets'}`,
+      text: canWrite
+        ? t('table.caption_write', { title })
+        : t('table.caption_readonly', { title }),
     }),
     el('thead', {}, theadRow),
     tbody
@@ -1092,7 +1091,11 @@ function renderDataTableCard({
 
     const sr = document.getElementById('sr-status');
     if (sr) {
-      sr.textContent = `Sorted by ${button.textContent.trim()}, ${direction}, ${keyed.length} rows`;
+      sr.textContent = t('table.sorted_sr', {
+        col: button.textContent.trim(),
+        dir: direction,
+        count: keyed.length,
+      });
     }
   }
 
@@ -1128,7 +1131,9 @@ function renderDataTableCard({
       if (match) visible++;
     }
     rowCountEl.textContent =
-      visible === rows.length ? `${rows.length} rows` : `Showing ${visible} of ${rows.length} rows`;
+      visible === rows.length
+        ? t('common.rows_count', { count: rows.length })
+        : t('common.rows_showing', { visible, total: rows.length });
   }
 
   searchInput.addEventListener('input', applyFilter);
@@ -1148,7 +1153,7 @@ function renderDataTableCard({
     ? el('button', {
         type: 'button',
         className: 'btn btn-primary',
-        text: '+ Add Row',
+        text: t('table.add_row'),
         onClick: () =>
           openRowEditorModal({
             mode: 'add',
@@ -1166,9 +1171,9 @@ function renderDataTableCard({
       ? el('a', {
           href: '#settings',
           className: 'btn btn-secondary',
-          text: 'Reconnect Google to Edit',
+          text: t('table.reconnect_edit'),
         })
-      : el('span', { className: 'pill pill-mapped', text: '🔒 Read-Only Sheet' });
+      : el('span', { className: 'pill pill-mapped', text: t('table.readonly_pill') });
 
   return el(
     'section',
@@ -1191,7 +1196,7 @@ function renderDataTableCard({
       rowCountEl
     ),
     rows.length === 0
-      ? el('p', { className: 'card-subtitle', text: 'This worksheet currently has no data rows.' })
+      ? el('p', { className: 'card-subtitle', text: t('table.no_rows') })
       : wrapper
   );
 }
@@ -1206,8 +1211,8 @@ function renderSetupRequired(reasonTitle, reasonText) {
     el(
       'div',
       { className: 'button-row', style: 'justify-content:center;' },
-      el('a', { href: '#settings', className: 'btn btn-primary', text: 'Open Settings' }),
-      el('a', { href: '#explorer', className: 'btn btn-secondary', text: 'Workbook Explorer' })
+      el('a', { href: '#settings', className: 'btn btn-primary', text: t('common.open_settings') }),
+      el('a', { href: '#explorer', className: 'btn btn-secondary', text: t('nav.explorer') })
     )
   );
 }
@@ -1225,28 +1230,28 @@ function openMarketPriceOverrideModal(item, onSaved) {
     min: '0',
     className: 'input',
     value: item.unit_market_eur != null ? item.unit_market_eur.toFixed(2) : '',
-    placeholder: 'Unit market price in € (e.g. 165.00)',
+    placeholder: t('modal.price_ph'),
     required: true,
   });
 
   const saveBtn = el('button', {
     type: 'submit',
     className: 'btn btn-primary',
-    text: 'Save Market Price',
+    text: t('modal.price_save'),
   });
 
   const resetBtn = item.is_manual_price
     ? el('button', {
         type: 'button',
         className: 'btn btn-danger',
-        text: 'Reset to Auto (-20% TCGCSV)',
+        text: t('modal.price_reset'),
         onClick: async () => {
           await apiFetch('/api/market/override', {
             method: 'POST',
             body: { item_key: item.item_key, unit_price_eur: null },
           });
           dialog.close();
-          setBanner('info', `Reset ${item.name} back to automatic online market price.`);
+          setBanner('info', t('modal.price_reset_msg', { name: item.name }));
           onSaved();
         },
       })
@@ -1268,7 +1273,7 @@ function openMarketPriceOverrideModal(item, onSaved) {
             },
           });
           dialog.close();
-          setBanner('success', `Saved custom market price for ${item.name}.`);
+          setBanner('success', t('modal.price_saved', { name: item.name }));
           onSaved();
         } catch (err) {
           setBanner('error', err.message);
@@ -1280,13 +1285,13 @@ function openMarketPriceOverrideModal(item, onSaved) {
     el(
       'div',
       { className: 'field' },
-      el('label', { text: `Current Unit Market Price (€) — Qty: ${item.quantity}` }),
+      el('label', { text: t('modal.price_label', { qty: item.quantity }) }),
       priceInput,
       el('span', {
         className: 'field-hint',
         text: item.tcgcsv_unit_formatted
-          ? `Buying price: ${item.unit_price || '—'} · Raw TCGCSV: ${item.tcgcsv_unit_formatted}`
-          : `Buying price: ${item.unit_price || '—'} · Saved locally in Archon (Google Sheet untouched).`,
+          ? t('modal.price_hint_tcg', { buy: item.unit_price || '—', raw: item.tcgcsv_unit_formatted })
+          : t('modal.price_hint_local', { buy: item.unit_price || '—' }),
       })
     ),
     el(
@@ -1297,7 +1302,7 @@ function openMarketPriceOverrideModal(item, onSaved) {
       el('button', {
         type: 'button',
         className: 'btn btn-secondary',
-        text: 'Cancel',
+        text: t('common.cancel'),
         onClick: () => dialog.close(),
       })
     )
@@ -1312,13 +1317,13 @@ function openMarketPriceOverrideModal(item, onSaved) {
       el(
         'div',
         {},
-        el('h3', { className: 'card-title', text: 'Edit Current Market Price' }),
+        el('h3', { className: 'card-title', text: t('modal.price_title') }),
         el('p', { className: 'card-subtitle', text: item.name })
       ),
       el('button', {
         type: 'button',
         className: 'icon-btn',
-        'aria-label': 'Close',
+        'aria-label': t('common.close'),
         text: '✕',
         onClick: () => dialog.close(),
       })
@@ -1348,10 +1353,11 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
   const bodyHost = el('div');
 
   const viewDefs = [
-    { id: 'donut', label: 'Donut' },
-    { id: 'graph', label: 'Graph' },
-    { id: 'cards', label: 'Cards' },
-    { id: 'treemap', label: 'Treemap' },
+    { id: 'donut', label: t('dash.view_donut') },
+    { id: 'graph', label: t('dash.view_graph') },
+    { id: 'curve', label: t('dash.view_curve') },
+    { id: 'cards', label: t('dash.view_cards') },
+    { id: 'treemap', label: t('dash.view_treemap') },
   ];
   const viewButtons = {};
   const viewSwitcher = el(
@@ -1380,7 +1386,7 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
   const modeGameBtn = el('button', {
     type: 'button',
     className: 'btn btn-primary btn-xs',
-    text: 'By Game',
+    text: t('dash.by_game'),
     onClick: () => {
       groupMode = 'game';
       modeGameBtn.className = 'btn btn-primary btn-xs';
@@ -1391,7 +1397,7 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
   const modeTypeBtn = el('button', {
     type: 'button',
     className: 'btn btn-secondary btn-xs',
-    text: 'Sealed vs Singles',
+    text: t('dash.sealed_vs_singles'),
     onClick: () => {
       groupMode = 'type';
       modeTypeBtn.className = 'btn btn-primary btn-xs';
@@ -1409,20 +1415,20 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
             el(
               'div',
               { className: `portfolio-metric tone-${m.tone}` },
-              el('span', { className: 'portfolio-metric-label', text: m.label }),
+              el('span', { className: 'portfolio-metric-label', text: translateDomainLabel(m.label) }),
               el('span', { className: 'portfolio-metric-value', text: m.formatted_value }),
-              el('span', { className: 'kpi-source', text: m.source_sheet })
+              el('span', { className: 'kpi-source', text: translateSheetTitle(m.source_sheet) })
             )
           )
         )
-      : el('p', { className: 'card-subtitle', text: 'No portfolio metrics detected in Bilan yet.' });
+      : el('p', { className: 'card-subtitle', text: t('dash.no_portfolio_metrics') });
   }
 
   function buildDonutBox(slices) {
     const donutWrap = el('div', { className: 'donut-box' });
     if (slices.length === 0) {
       donutWrap.appendChild(
-        el('p', { className: 'card-subtitle', text: 'No stock composition data yet.' })
+        el('p', { className: 'card-subtitle', text: t('dash.no_stock_comp') })
       );
       return donutWrap;
     }
@@ -1436,7 +1442,7 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
       viewBox: '0 0 220 220',
       class: 'donut-svg',
       role: 'img',
-      'aria-label': 'Interactive portfolio donut graph',
+      'aria-label': t('dash.portfolio'),
     });
 
     const centerVal = svgEl(
@@ -1447,17 +1453,18 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
     const centerLbl = svgEl(
       'text',
       { x: '110', y: '124', 'text-anchor': 'middle', fill: 'currentColor', 'fill-opacity': '0.65', 'font-size': '11' },
-      'Total Stock Value'
+      t('dash.total_stock_value')
     );
     const centerSub = svgEl(
       'text',
       { x: '110', y: '140', 'text-anchor': 'middle', fill: 'currentColor', 'fill-opacity': '0.55', 'font-size': '10.5' },
-      groupMode === 'game' ? 'Click a game to filter' : 'Hover segments'
+      groupMode === 'game' ? t('dash.click_game_filter') : t('dash.hover_segments')
     );
 
     const legend = el('div', { className: 'donut-legend' });
 
     slices.forEach((slice, idx) => {
+      const displayLbl = translateDomainLabel(slice.label);
       const color = SLICE_COLORS[idx % SLICE_COLORS.length];
       const frac = slice.value_eur / total;
       const dashLen = Math.max(2, frac * circumference - 2);
@@ -1474,20 +1481,20 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
         class: 'donut-segment',
       });
       circle.appendChild(
-        svgEl('title', {}, `${slice.label}: ${slice.formatted_value} (${slice.share_pct.toFixed(1)}%)`)
+        svgEl('title', {}, `${displayLbl}: ${slice.formatted_value} (${slice.share_pct.toFixed(1)}%)`)
       );
 
       const highlight = () => {
         centerVal.textContent = slice.formatted_value;
-        centerLbl.textContent = slice.label;
-        centerSub.textContent = `${slice.share_pct.toFixed(1)}% · ${slice.item_count} lots`;
+        centerLbl.textContent = displayLbl;
+        centerSub.textContent = `${slice.share_pct.toFixed(1)}% · ${t('common.lots', { count: slice.item_count })}`;
         circle.classList.add('active');
         chip.classList.add('active');
       };
       const reset = () => {
         centerVal.textContent = data.stock_total_formatted || `${total.toFixed(0)} €`;
-        centerLbl.textContent = 'Total Stock Value';
-        centerSub.textContent = groupMode === 'game' ? 'Click a game to filter' : 'Hover segments';
+        centerLbl.textContent = t('dash.total_stock_value');
+        centerSub.textContent = groupMode === 'game' ? t('dash.click_game_filter') : t('dash.hover_segments');
         circle.classList.remove('active');
         chip.classList.remove('active');
       };
@@ -1505,7 +1512,7 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
           onClick: activate,
         },
         el('span', { className: 'legend-swatch', style: `background:${color};` }),
-        `${slice.label} (${slice.share_pct.toFixed(0)}%)`
+        `${displayLbl} (${slice.share_pct.toFixed(0)}%)`
       );
 
       circle.addEventListener('mouseenter', highlight);
@@ -1526,7 +1533,7 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
 
   function buildBarGraph(slices) {
     if (slices.length === 0) {
-      return el('p', { className: 'card-subtitle', text: 'No stock data available for graph.' });
+      return el('p', { className: 'card-subtitle', text: t('dash.no_graph_data') });
     }
     const W = 760;
     const H = 250;
@@ -1557,6 +1564,7 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
     const barW = Math.max(24, Math.min(72, step * 0.58));
 
     slices.forEach((s, idx) => {
+      const displayLbl = translateDomainLabel(s.label);
       const color = SLICE_COLORS[idx % SLICE_COLORS.length];
       const x = pad.left + step * idx + (step - barW) / 2;
       const h = Math.max(4, (s.value_eur / maxVal) * plotH);
@@ -1564,13 +1572,13 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
 
       const g = svgEl('g', { style: groupMode === 'game' ? 'cursor:pointer;' : '' });
       const rect = svgEl('rect', { x, y, width: barW, height: h, rx: '6', fill: color, 'fill-opacity': '0.9' });
-      rect.appendChild(svgEl('title', {}, `${s.label}: ${s.formatted_value} (${s.share_pct.toFixed(1)}%)`));
+      rect.appendChild(svgEl('title', {}, `${displayLbl}: ${s.formatted_value} (${s.share_pct.toFixed(1)}%)`));
       g.appendChild(rect);
 
       g.appendChild(
         svgEl('text', { x: x + barW / 2, y: y - 6, 'text-anchor': 'middle', fill: 'currentColor', 'font-size': '11', 'font-weight': '700' }, `${s.share_pct.toFixed(0)}%`)
       );
-      const shortLbl = s.label.length > 15 ? `${s.label.slice(0, 14)}…` : s.label;
+      const shortLbl = displayLbl.length > 15 ? `${displayLbl.slice(0, 14)}…` : displayLbl;
       g.appendChild(
         svgEl('text', { x: x + barW / 2, y: H - 22, 'text-anchor': 'middle', fill: 'currentColor', 'fill-opacity': '0.75', 'font-size': '11.5', 'font-weight': '600' }, shortLbl)
       );
@@ -1588,12 +1596,13 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
 
   function buildTreemap(slices) {
     if (slices.length === 0) {
-      return el('p', { className: 'card-subtitle', text: 'No stock data available for treemap.' });
+      return el('p', { className: 'card-subtitle', text: t('dash.no_treemap_data') });
     }
     return el(
       'div',
       { className: 'treemap-grid' },
       ...slices.map((s, idx) => {
+        const displayLbl = translateDomainLabel(s.label);
         const color = SLICE_COLORS[idx % SLICE_COLORS.length];
         const flexBasis = Math.max(18, Math.min(48, Math.round(s.share_pct * 1.4)));
         return el(
@@ -1602,20 +1611,174 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
             type: 'button',
             className: 'treemap-tile',
             style: `background:${color}; flex: ${Math.max(1, Math.round(s.share_pct))} 1 ${flexBasis}%;`,
-            title: `${s.label}: ${s.formatted_value} (${s.share_pct.toFixed(1)}%)`,
+            title: `${displayLbl}: ${s.formatted_value} (${s.share_pct.toFixed(1)}%)`,
             onClick: () => {
               if (groupMode === 'game' && onSelectGame) onSelectGame(s.label);
             },
           },
-          el('span', { className: 'treemap-tile-label', text: s.label }),
+          el('span', { className: 'treemap-tile-label', text: displayLbl }),
           el('span', { className: 'treemap-tile-val', text: s.formatted_value }),
           el('span', {
             className: 'treemap-tile-sub',
-            text: `${s.share_pct.toFixed(1)}% · ${s.item_count} lots`,
+            text: `${s.share_pct.toFixed(1)}% · ${t('common.lots', { count: s.item_count })}`,
           })
         );
       })
     );
+  }
+
+  function buildEvolutionCurve() {
+    const pts = data.portfolio_curve || [];
+    if (pts.length === 0) {
+      return el('p', {
+        className: 'card-subtitle',
+        text: t('dash.no_curve_data'),
+      });
+    }
+
+    const W = 820;
+    const H = 260;
+    const pad = { top: 24, right: 24, bottom: 48, left: 74 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+
+    const allVals = pts.flatMap((p) =>
+      p.market_eur != null ? [p.cost_eur, p.market_eur] : [p.cost_eur]
+    );
+    const minVal = Math.min(...allVals, 0);
+    const maxVal = Math.max(...allVals, 1) * 1.06;
+    const range = maxVal - minVal || 1;
+    const xAt = (i) =>
+      pts.length === 1 ? pad.left + plotW / 2 : pad.left + (plotW * i) / (pts.length - 1);
+    const yAt = (v) => pad.top + plotH - ((v - minVal) / range) * plotH;
+
+    const svg = svgEl('svg', {
+      viewBox: `0 0 ${W} ${H}`,
+      className: 'chart-svg',
+      role: 'img',
+      'aria-label': 'Stock evolution curve over time',
+    });
+
+    // Subtle area gradient
+    const defs = svgEl('defs');
+    const grad = svgEl('linearGradient', { id: 'curve-cost-grad', x1: '0', y1: '0', x2: '0', y2: '1' });
+    grad.appendChild(svgEl('stop', { offset: '0%', 'stop-color': '#2563eb', 'stop-opacity': '0.28' }));
+    grad.appendChild(svgEl('stop', { offset: '100%', 'stop-color': '#2563eb', 'stop-opacity': '0.02' }));
+    defs.appendChild(grad);
+    svg.appendChild(defs);
+
+    // Y-axis gridlines
+    for (let i = 0; i <= 4; i++) {
+      const v = minVal + (range * i) / 4;
+      const y = yAt(v);
+      svg.appendChild(
+        svgEl('line', { x1: pad.left, x2: W - pad.right, y1: y, y2: y, stroke: 'currentColor', 'stroke-opacity': '0.12' })
+      );
+      svg.appendChild(
+        svgEl('text', { x: pad.left - 8, y: y + 4, 'text-anchor': 'end', fill: 'currentColor', 'fill-opacity': '0.6', 'font-size': '11' }, formatCompactNumber(v, '€'))
+      );
+    }
+
+    // Cost basis curve + area
+    const costCoords = pts.map((p, i) => ({ x: xAt(i), y: yAt(p.cost_eur), p }));
+    if (costCoords.length >= 2) {
+      const lineD = costCoords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x} ${c.y}`).join(' ');
+      const areaD = `${lineD} L ${costCoords[costCoords.length - 1].x} ${pad.top + plotH} L ${costCoords[0].x} ${pad.top + plotH} Z`;
+      svg.appendChild(svgEl('path', { d: areaD, fill: 'url(#curve-cost-grad)' }));
+      svg.appendChild(
+        svgEl('path', {
+          d: lineD,
+          fill: 'none',
+          stroke: '#2563eb',
+          'stroke-width': '3',
+          'stroke-linejoin': 'round',
+          'stroke-linecap': 'round',
+        })
+      );
+    }
+
+    // Live market curve (emerald) when >= 2 market points exist
+    const mktCoords = pts
+      .map((p, i) => (p.market_eur != null ? { x: xAt(i), y: yAt(p.market_eur), p } : null))
+      .filter(Boolean);
+    if (mktCoords.length >= 2) {
+      const mktD = mktCoords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x} ${c.y}`).join(' ');
+      svg.appendChild(
+        svgEl('path', {
+          d: mktD,
+          fill: 'none',
+          stroke: '#10b981',
+          'stroke-width': '2.5',
+          'stroke-dasharray': '6 4',
+          'stroke-linejoin': 'round',
+          'stroke-linecap': 'round',
+        })
+      );
+    }
+
+    // Interactive readout bar
+    const formatReadout = (pt) =>
+      t('dash.curve_readout', { label: pt.label, cost: pt.cost_formatted }) +
+      (pt.market_formatted ? t('dash.curve_readout_mkt', { market: pt.market_formatted }) : '');
+    const latest = pts[pts.length - 1];
+    const readout = el('div', {
+      className: 'card-subtitle',
+      style: 'margin-bottom:8px; font-weight:600;',
+      text: formatReadout(latest),
+    });
+
+    // Hoverable dots + X-axis labels
+    const stride = pts.length > 9 ? Math.ceil(pts.length / 8) : 1;
+    costCoords.forEach((c, idx) => {
+      const dot = svgEl('circle', {
+        cx: c.x,
+        cy: c.y,
+        r: '5',
+        fill: '#2563eb',
+        stroke: 'var(--surface)',
+        'stroke-width': '2',
+        style: 'cursor:pointer;',
+      });
+      dot.appendChild(svgEl('title', {}, formatReadout(c.p)));
+      dot.addEventListener('mouseenter', () => {
+        readout.textContent = formatReadout(c.p);
+      });
+      svg.appendChild(dot);
+
+      if (c.p.market_eur != null) {
+        const mDot = svgEl('circle', {
+          cx: c.x,
+          cy: yAt(c.p.market_eur),
+          r: '4.5',
+          fill: '#10b981',
+          stroke: 'var(--surface)',
+          'stroke-width': '2',
+        });
+        mDot.appendChild(svgEl('title', {}, formatReadout(c.p)));
+        svg.appendChild(mDot);
+      }
+
+      if (idx % stride === 0 || idx === pts.length - 1) {
+        svg.appendChild(
+          svgEl(
+            'text',
+            { x: c.x, y: H - 14, 'text-anchor': 'middle', fill: 'currentColor', 'fill-opacity': '0.65', 'font-size': '11' },
+            c.p.label
+          )
+        );
+      }
+    });
+
+    const legend = el(
+      'div',
+      { className: 'donut-legend', style: 'justify-content:flex-start; margin-top:8px;' },
+      el('span', { className: 'cash-detail-chip' }, el('span', { className: 'legend-swatch', style: 'background:#2563eb; display:inline-block; margin-right:6px;' }), t('dash.curve_legend_cost')),
+      mktCoords.length > 0
+        ? el('span', { className: 'cash-detail-chip' }, el('span', { className: 'legend-swatch', style: 'background:#10b981; display:inline-block; margin-right:6px;' }), t('dash.curve_legend_mkt'))
+        : null
+    );
+
+    return el('div', {}, readout, el('div', { className: 'chart-svg-wrap' }, svg), legend);
   }
 
   function renderBody() {
@@ -1627,6 +1790,10 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
     } else if (viewType === 'graph') {
       bodyHost.replaceChildren(
         el('div', { className: 'section-stack' }, buildBarGraph(slices), buildMetricStrip())
+      );
+    } else if (viewType === 'curve') {
+      bodyHost.replaceChildren(
+        el('div', { className: 'section-stack' }, buildEvolutionCurve(), buildMetricStrip())
       );
     } else if (viewType === 'treemap') {
       bodyHost.replaceChildren(
@@ -1649,9 +1816,9 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
                     if (groupMode === 'game' && onSelectGame) onSelectGame(s.label);
                   },
                 },
-                el('span', { className: 'portfolio-metric-label', text: s.label }),
+                el('span', { className: 'portfolio-metric-label', text: translateDomainLabel(s.label) }),
                 el('span', { className: 'portfolio-metric-value', text: s.formatted_value }),
-                el('span', { className: 'kpi-source', text: `${s.share_pct.toFixed(1)}% · ${s.item_count} lots` })
+                el('span', { className: 'kpi-source', text: `${s.share_pct.toFixed(1)}% · ${t('common.lots', { count: s.item_count })}` })
               );
             })
           )
@@ -1671,12 +1838,12 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
       el(
         'div',
         {},
-        el('h2', { className: 'card-title', text: 'Portfolio' }),
+        el('h2', { className: 'card-title', text: t('dash.portfolio') }),
         el('p', {
           className: 'card-subtitle',
           text: data.active_period
-            ? `Active period: ${data.active_period} · Switch between Donut, Graph, Cards & Treemap`
-            : 'Interactive portfolio views · Switch between Donut, Graph, Cards & Treemap',
+            ? t('dash.portfolio_sub_period', { period: data.active_period })
+            : t('dash.portfolio_sub'),
         })
       ),
       el(
@@ -1685,7 +1852,7 @@ function renderPortfolioInteractiveCard(data, onSelectGame) {
         viewSwitcher,
         modeGameBtn,
         modeTypeBtn,
-        el('a', { href: '#sheet/bilan', className: 'btn btn-secondary btn-xs', text: 'Open Bilan' })
+        el('a', { href: '#sheet/bilan', className: 'btn btn-secondary btn-xs', text: t('dash.open_bilan') })
       )
     ),
     bodyHost
@@ -1733,7 +1900,7 @@ function openVersementModal(participants, activePeriod, onSaved) {
   const submitBtn = el('button', {
     type: 'submit',
     className: 'btn btn-primary',
-    text: 'Add Versement to Google Sheets',
+    text: t('modal.contrib_submit'),
   });
 
   const form = el(
@@ -1756,7 +1923,10 @@ function openVersementModal(participants, activePeriod, onSaved) {
           dialog.close();
           setBanner(
             'success',
-            `Recorded ${Number(amountInput.value).toFixed(2)} € versement for ${participantSelect.value}.`
+            t('modal.contrib_saved', {
+              amount: Number(amountInput.value).toFixed(2),
+              participant: participantSelect.value,
+            })
           );
           onSaved();
         } catch (err) {
@@ -1773,15 +1943,15 @@ function openVersementModal(participants, activePeriod, onSaved) {
       },
     },
     errorBox,
-    el('div', { className: 'field' }, el('label', { text: 'Participant' }), participantSelect),
+    el('div', { className: 'field' }, el('label', { text: t('modal.contrib_participant') }), participantSelect),
     el(
       'div',
       { className: 'field' },
-      el('label', { text: `Amount to add (€) — ${activePeriod || 'Current Month'}` }),
+      el('label', { text: t('modal.contrib_amount', { period: activePeriod || t('modal.contrib_current_month') }) }),
       amountInput,
       el('span', {
         className: 'field-hint',
-        text: 'Adds this amount to the participant’s Versé cell in Mensuel and updates Bilan automatically.',
+        text: t('modal.contrib_hint'),
       })
     ),
     el(
@@ -1791,7 +1961,7 @@ function openVersementModal(participants, activePeriod, onSaved) {
       el('button', {
         type: 'button',
         className: 'btn btn-secondary',
-        text: 'Cancel',
+        text: t('common.cancel'),
         onClick: () => dialog.close(),
       })
     )
@@ -1806,18 +1976,18 @@ function openVersementModal(participants, activePeriod, onSaved) {
       el(
         'div',
         {},
-        el('h3', { className: 'card-title', text: 'Record Versement (À verser)' }),
+        el('h3', { className: 'card-title', text: t('modal.contrib_title') }),
         el('p', {
           className: 'card-subtitle',
           text: state.status?.account_email
-            ? `Signed in as ${state.status.account_email}`
-            : 'Updates Mensuel & Bilan via Safe Write Mode',
+            ? t('modal.contrib_signed_in', { email: state.status.account_email })
+            : t('modal.contrib_sub'),
         })
       ),
       el('button', {
         type: 'button',
         className: 'icon-btn',
-        'aria-label': 'Close',
+        'aria-label': t('common.close'),
         text: '✕',
         onClick: () => dialog.close(),
       })
@@ -1843,27 +2013,37 @@ function openNextTargetModal(existingTarget, onSaved) {
     className: 'input',
     required: true,
     value: existingTarget?.title || '',
-    placeholder: 'e.g. Luffy Gear 5 Manga, OP-09 Display Case…',
+    placeholder: t('modal.target_name_ph'),
   });
   const gameSelect = el(
     'select',
     { className: 'select' },
     ...['', 'One Piece', 'Lorcana', 'Pokémon', 'Riftbound', 'Dragon Ball Fusion World', 'Star Wars Unlimited', 'Other'].map(
-      (g) => el('option', { value: g, text: g || '— Select Game —', selected: (existingTarget?.game || '') === g })
+      (g) => el('option', { value: g, text: g || t('modal.target_select_game'), selected: (existingTarget?.game || '') === g })
     )
   );
   const typeSelect = el(
     'select',
     { className: 'select' },
-    ...['Single', 'Scellé', 'Lot'].map((t) =>
-      el('option', { value: t, text: t, selected: (existingTarget?.target_type || 'Single') === t })
+    ...[
+      { val: 'Single', lbl: t('type.Single') },
+      { val: 'Sealed', lbl: t('type.Sealed') },
+      { val: 'Lot', lbl: t('type.Lot') },
+    ].map((opt) =>
+      el('option', {
+        value: opt.val,
+        text: opt.lbl,
+        selected:
+          (existingTarget?.target_type || 'Single') === opt.val ||
+          (opt.val === 'Sealed' && existingTarget?.target_type === 'Scellé'),
+      })
     )
   );
   const prioritySelect = el(
     'select',
     { className: 'select' },
     ...['High', 'Medium', 'Low'].map((p) =>
-      el('option', { value: p, text: p, selected: (existingTarget?.priority || 'Medium') === p })
+      el('option', { value: p, text: t(`prio.${p}`), selected: (existingTarget?.priority || 'Medium') === p })
     )
   );
   const priceInput = el('input', {
@@ -1872,25 +2052,25 @@ function openNextTargetModal(existingTarget, onSaved) {
     min: '0',
     className: 'input',
     value: existingTarget?.target_price_eur != null ? String(existingTarget.target_price_eur) : '',
-    placeholder: 'Target budget in € (optional)',
+    placeholder: t('modal.target_price_ph'),
   });
   const linkInput = el('input', {
     type: 'url',
     className: 'input',
     value: existingTarget?.link_url || '',
-    placeholder: 'https://www.cardmarket.com/... (optional)',
+    placeholder: 'https://www.cardmarket.com/...',
   });
   const notesInput = el('input', {
     type: 'text',
     className: 'input',
     value: existingTarget?.notes || '',
-    placeholder: 'Condition, language, grading goal…',
+    placeholder: t('modal.target_notes_ph'),
   });
 
   const submitBtn = el('button', {
     type: 'submit',
     className: 'btn btn-primary',
-    text: isEdit ? 'Save Target' : 'Add Next Target',
+    text: isEdit ? t('modal.target_save') : t('modal.target_add'),
   });
 
   const form = el(
@@ -1925,13 +2105,13 @@ function openNextTargetModal(existingTarget, onSaved) {
         }
       },
     },
-    el('div', { className: 'field' }, el('label', { text: 'Chase Card / Item / Lot Name' }), titleInput),
-    el('div', { className: 'field' }, el('label', { text: 'Game' }), gameSelect),
-    el('div', { className: 'field' }, el('label', { text: 'Type' }), typeSelect),
-    el('div', { className: 'field' }, el('label', { text: 'Priority' }), prioritySelect),
-    el('div', { className: 'field' }, el('label', { text: 'Target Price (€)' }), priceInput),
-    el('div', { className: 'field' }, el('label', { text: 'Cardmarket / TCGplayer Link' }), linkInput),
-    el('div', { className: 'field' }, el('label', { text: 'Notes' }), notesInput),
+    el('div', { className: 'field' }, el('label', { text: t('modal.target_name') }), titleInput),
+    el('div', { className: 'field' }, el('label', { text: t('modal.target_game') }), gameSelect),
+    el('div', { className: 'field' }, el('label', { text: t('modal.target_type') }), typeSelect),
+    el('div', { className: 'field' }, el('label', { text: t('modal.target_priority') }), prioritySelect),
+    el('div', { className: 'field' }, el('label', { text: t('modal.target_price') }), priceInput),
+    el('div', { className: 'field' }, el('label', { text: t('modal.target_link') }), linkInput),
+    el('div', { className: 'field' }, el('label', { text: t('modal.target_notes') }), notesInput),
     el(
       'div',
       { className: 'button-row' },
@@ -1939,7 +2119,7 @@ function openNextTargetModal(existingTarget, onSaved) {
       el('button', {
         type: 'button',
         className: 'btn btn-secondary',
-        text: 'Cancel',
+        text: t('common.cancel'),
         onClick: () => dialog.close(),
       })
     )
@@ -1951,11 +2131,11 @@ function openNextTargetModal(existingTarget, onSaved) {
     el(
       'div',
       { className: 'dialog-header' },
-      el('h3', { className: 'card-title', text: isEdit ? 'Edit Next Target' : 'Add Next Target' }),
+      el('h3', { className: 'card-title', text: isEdit ? t('modal.target_edit') : t('modal.target_add') }),
       el('button', {
         type: 'button',
         className: 'icon-btn',
-        'aria-label': 'Close',
+        'aria-label': t('common.close'),
         text: '✕',
         onClick: () => dialog.close(),
       })
@@ -2028,16 +2208,16 @@ function renderFraisWordMapCard(columns, rows, onSelectCategory) {
 
   const monthSelect = el(
     'select',
-    { className: 'select', 'aria-label': 'Filter cost map by month' },
+    { className: 'select', 'aria-label': t('frais.map_title') },
     el('option', {
       value: 'all',
-      text: `All Recorded Costs (${parsedRows.length})`,
+      text: t('frais.all_costs', { count: parsedRows.length }),
       selected: selectedMonth === 'all',
     }),
     ...sortedMonths.map((m) =>
       el('option', {
         value: m,
-        text: m === currentMonthKey ? `${m} (Current Month)` : m,
+        text: m === currentMonthKey ? t('frais.current_month', { month: m }) : m,
         selected: selectedMonth === m,
       })
     )
@@ -2177,7 +2357,7 @@ function renderFraisWordMapCard(columns, rows, onSelectCategory) {
             'font-size': '12.5',
             'font-weight': '700',
           },
-          catName
+          t(`frais.cat.${catName}`)
         )
       );
       branchG.appendChild(
@@ -2226,7 +2406,7 @@ function renderFraisWordMapCard(columns, rows, onSelectCategory) {
           'font-weight': '800',
           'letter-spacing': '0.06em',
         },
-        'COSTS'
+        t('frais.center')
       )
     );
     hubG.appendChild(
@@ -2254,7 +2434,7 @@ function renderFraisWordMapCard(columns, rows, onSelectCategory) {
           'fill-opacity': '0.6',
           'font-size': '10.5',
         },
-        selectedMonth === 'all' ? `${filtered.length} entries` : selectedMonth
+        selectedMonth === 'all' ? t('frais.entries', { count: filtered.length }) : selectedMonth
       )
     );
     hubG.addEventListener('click', () => {
@@ -2283,10 +2463,10 @@ function renderFraisWordMapCard(columns, rows, onSelectCategory) {
       el(
         'div',
         {},
-        el('h2', { className: 'card-title', text: 'Concept Word Map — Costs Breakdown' }),
+        el('h2', { className: 'card-title', text: t('frais.map_title') }),
         el('p', {
           className: 'card-subtitle',
-          text: 'Organized by cost category. Click any branch to highlight, or click COSTS to reset.',
+          text: t('frais.map_sub'),
         })
       ),
       monthSelect
@@ -2297,28 +2477,22 @@ function renderFraisWordMapCard(columns, rows, onSelectCategory) {
 
 // --- Views ---
 async function renderDashboardView(root) {
-  document.getElementById('page-title').textContent = 'Dashboard';
+  document.getElementById('page-title').textContent = t('nav.dashboard');
 
   if (!state.status?.authenticated) {
     root.replaceChildren(
-      renderSetupRequired(
-        'Connect your Google Account',
-        'Authorize access to your private Archon Google Sheets workbook to view your financial dashboard.'
-      )
+      renderSetupRequired(t('setup.connect_title'), t('setup.connect_desc'))
     );
     return;
   }
   if (!state.status?.spreadsheet_configured) {
     root.replaceChildren(
-      renderSetupRequired(
-        'Configure your Google Spreadsheet',
-        'Paste your Google Sheets URL in Settings to start synchronizing your Archon workbook.'
-      )
+      renderSetupRequired(t('setup.sheet_title'), t('setup.sheet_desc'))
     );
     return;
   }
 
-  root.replaceChildren(el('div', { className: 'card', text: 'Loading dashboard data…' }));
+  root.replaceChildren(el('div', { className: 'card', text: t('dash.loading') }));
 
   try {
     const [data, targets] = await Promise.all([
@@ -2333,9 +2507,11 @@ async function renderDashboardView(root) {
           'div',
           { className: 'banner banner-warning', style: 'margin:0;' },
           el('span', {
-            text: `Some expected worksheets were not found: ${data.missing_worksheets.join(', ')}. You can map renamed sheets in Workbook Explorer.`,
+            text: t('dash.missing_ws', {
+              list: data.missing_worksheets.map(translateSheetTitle).join(', '),
+            }),
           }),
-          el('a', { href: '#explorer', className: 'btn btn-secondary', text: 'Map Worksheets' })
+          el('a', { href: '#explorer', className: 'btn btn-secondary', text: t('dash.map_ws') })
         )
       );
     }
@@ -2348,19 +2524,19 @@ async function renderDashboardView(root) {
     const stockSearch = el('input', {
       type: 'search',
       className: 'input search-input',
-      placeholder: 'Search stock by name, edition, lot…',
+      placeholder: t('dash.search_stock'),
     });
     const gameSelect = el(
       'select',
-      { className: 'select', 'aria-label': 'Filter stock by game' },
-      el('option', { value: '', text: 'All Games' }),
+      { className: 'select', 'aria-label': t('dash.all_games') },
+      el('option', { value: '', text: t('dash.all_games') }),
       ...games.map((g) => el('option', { value: g, text: g }))
     );
     const typeSelect = el(
       'select',
-      { className: 'select', 'aria-label': 'Filter stock by type' },
-      el('option', { value: '', text: 'All Types' }),
-      ...stockTypes.map((t) => el('option', { value: t, text: t }))
+      { className: 'select', 'aria-label': t('dash.all_types') },
+      el('option', { value: '', text: t('dash.all_types') }),
+      ...stockTypes.map((st) => el('option', { value: st, text: translateDomainLabel(st) }))
     );
 
     // 1. PORTFOLIO (Full-width interactive graph + components)
@@ -2372,7 +2548,7 @@ async function renderDashboardView(root) {
       })
     );
 
-    // 2. "Current Money in the bank", Interactive "À verser" (Red/Green dots + Add Versement), "À venir"
+    // 2. Bank Balance, Interactive Due Contributions (Red/Green dots + Add Contribution), Upcoming
     const participants = data.participant_statuses || [];
     const aVerserCard = el(
       'div',
@@ -2380,12 +2556,12 @@ async function renderDashboardView(root) {
       el(
         'div',
         { style: 'display:flex; align-items:center; justify-content:space-between; gap:8px;' },
-        el('span', { className: 'kpi-label', text: data.a_verser?.label || 'À verser' }),
+        el('span', { className: 'kpi-label', text: t('dash.due_label') }),
         state.status?.write_enabled
           ? el('button', {
               type: 'button',
               className: 'btn btn-primary btn-xs',
-              text: '+ Add Versement',
+              text: t('dash.add_contribution'),
               onClick: () =>
                 openVersementModal(participants, data.active_period, () => {
                   renderDashboardView(root);
@@ -2394,11 +2570,11 @@ async function renderDashboardView(root) {
           : el('a', {
               href: '#settings',
               className: 'btn btn-secondary btn-xs',
-              text: 'Reconnect to Pay',
+              text: t('dash.reconnect_to_pay'),
             })
       ),
       el('span', { className: 'cash-card-value', text: data.a_verser?.formatted_value || '—' }),
-      el('span', { className: 'card-subtitle', text: data.a_verser?.subtitle || '' }),
+      el('span', { className: 'card-subtitle', text: translateDomainLabel(data.a_verser?.subtitle || '') }),
       participants.length > 0
         ? el(
             'div',
@@ -2412,13 +2588,13 @@ async function renderDashboardView(root) {
                   { className: 'participant-status-left' },
                   el('span', {
                     className: `pay-dot ${p.is_paid ? 'pay-dot-paid' : 'pay-dot-unpaid'}`,
-                    title: p.is_paid ? 'Versement done' : 'Versement pending',
+                    title: p.is_paid ? t('dash.paid_title') : t('dash.unpaid_title'),
                   }),
                   p.name
                 ),
                 el('span', {
                   className: p.is_paid ? 'val-positive' : 'val-negative',
-                  text: p.is_paid ? 'Done' : p.due_formatted,
+                  text: p.is_paid ? t('common.done') : p.due_formatted,
                 })
               )
             )
@@ -2426,13 +2602,13 @@ async function renderDashboardView(root) {
         : null
     );
 
-    const renderSimpleCashCard = (c) =>
+    const renderSimpleCashCard = (c, overrideLabel) =>
       el(
         'div',
         { className: `cash-card tone-${c.tone}` },
-        el('span', { className: 'kpi-label', text: c.label }),
+        el('span', { className: 'kpi-label', text: overrideLabel || translateDomainLabel(c.label) }),
         el('span', { className: 'cash-card-value', text: c.formatted_value }),
-        el('span', { className: 'card-subtitle', text: c.subtitle }),
+        el('span', { className: 'card-subtitle', text: translateDomainLabel(c.subtitle) }),
         c.details?.length
           ? el(
               'div',
@@ -2446,9 +2622,9 @@ async function renderDashboardView(root) {
       el(
         'section',
         { className: 'cash-trio-grid' },
-        data.bank_balance ? renderSimpleCashCard(data.bank_balance) : null,
+        data.bank_balance ? renderSimpleCashCard(data.bank_balance, t('dash.bank_label')) : null,
         aVerserCard,
-        data.a_venir ? renderSimpleCashCard(data.a_venir) : null
+        data.a_venir ? renderSimpleCashCard(data.a_venir, t('dash.upcoming_label')) : null
       )
     );
 
@@ -2463,10 +2639,10 @@ async function renderDashboardView(root) {
           el(
             'div',
             {},
-            el('h2', { className: 'card-title', text: "What's next" }),
+            el('h2', { className: 'card-title', text: t('dash.whats_next') }),
             el('p', {
               className: 'card-subtitle',
-              text: 'Pending contributions, upcoming monthly schedule, and workbook checks',
+              text: t('dash.whats_next_sub'),
             })
           )
         ),
@@ -2487,12 +2663,12 @@ async function renderDashboardView(root) {
                   el(
                     'div',
                     { className: 'dash-list-main' },
-                    el('span', { className: `pill ${pillClass}`, text: item.badge }),
+                    el('span', { className: `pill ${pillClass}`, text: translateDomainLabel(item.badge) }),
                     el(
                       'div',
                       { className: 'dash-list-text' },
-                      el('span', { className: 'dash-list-title', text: item.title }),
-                      el('span', { className: 'dash-list-sub', text: item.detail })
+                      el('span', { className: 'dash-list-title', text: translateDomainLabel(item.title) }),
+                      el('span', { className: 'dash-list-sub', text: translateDomainLabel(item.detail) })
                     )
                   ),
                   el(
@@ -2501,12 +2677,12 @@ async function renderDashboardView(root) {
                     item.amount
                       ? el('span', { className: 'dash-list-amount', text: item.amount })
                       : null,
-                    el('a', { href: item.route, className: 'btn btn-secondary btn-xs', text: 'View' })
+                    el('a', { href: item.route, className: 'btn btn-secondary btn-xs', text: t('common.view') })
                   )
                 );
               })
             )
-          : el('p', { className: 'card-subtitle', text: 'All caught up — no pending items detected.' })
+          : el('p', { className: 'card-subtitle', text: t('dash.all_caught_up') })
       )
     );
 
@@ -2521,16 +2697,16 @@ async function renderDashboardView(root) {
           el(
             'div',
             {},
-            el('h2', { className: 'card-title', text: 'Next Target' }),
+            el('h2', { className: 'card-title', text: t('dash.next_target') }),
             el('p', {
               className: 'card-subtitle',
-              text: 'Editable watchlist of your next chase card, sealed item, or lot to acquire',
+              text: t('dash.next_target_sub'),
             })
           ),
           el('button', {
             type: 'button',
             className: 'btn btn-primary btn-xs',
-            text: '+ Add Target',
+            text: t('dash.add_target'),
             onClick: () =>
               openNextTargetModal(null, () => {
                 renderDashboardView(root);
@@ -2540,20 +2716,20 @@ async function renderDashboardView(root) {
         targets.length === 0
           ? el('p', {
               className: 'card-subtitle',
-              text: 'No chase targets yet. Click "+ Add Target" to track your next card, display, or lot.',
+              text: t('dash.no_targets'),
             })
           : el(
               'ul',
               { className: 'dash-list' },
-              ...targets.map((t) => {
+              ...targets.map((tgt) => {
                 const prioClass =
-                  t.priority === 'High'
+                  tgt.priority === 'High'
                     ? 'pill-high'
-                    : t.priority === 'Low'
+                    : tgt.priority === 'Low'
                       ? 'pill-low'
                       : 'pill-medium';
-                const linkBtn = t.link_url ? formatUrlLinkButton(t.link_url) : null;
-                const isDone = t.status === 'acquired';
+                const linkBtn = tgt.link_url ? formatUrlLinkButton(tgt.link_url) : null;
+                const isDone = tgt.status === 'acquired';
 
                 return el(
                   'li',
@@ -2561,17 +2737,20 @@ async function renderDashboardView(root) {
                   el(
                     'div',
                     { className: 'dash-list-main' },
-                    el('span', { className: `pill ${prioClass}`, text: t.priority }),
+                    el('span', { className: `pill ${prioClass}`, text: t(`prio.${tgt.priority}`) }),
                     el(
                       'div',
                       { className: 'dash-list-text' },
                       el('span', {
                         className: `dash-list-title${isDone ? ' target-acquired' : ''}`,
-                        text: t.title,
+                        text: tgt.title,
                       }),
                       el('span', {
                         className: 'dash-list-sub',
-                        text: [t.game, t.target_type, t.notes].filter(Boolean).join(' · ') || 'Target',
+                        text:
+                          [tgt.game, translateDomainLabel(tgt.target_type), tgt.notes]
+                            .filter(Boolean)
+                            .join(' · ') || t('dash.target_default_sub'),
                       })
                     )
                   ),
@@ -2579,24 +2758,24 @@ async function renderDashboardView(root) {
                     'div',
                     { className: 'dash-list-right' },
                     linkBtn,
-                    t.target_price_eur != null
-                      ? el('span', { className: 'dash-list-amount', text: t.target_price_formatted })
+                    tgt.target_price_eur != null
+                      ? el('span', { className: 'dash-list-amount', text: tgt.target_price_formatted })
                       : null,
                     el('button', {
                       type: 'button',
                       className: 'btn btn-secondary btn-xs',
-                      text: isDone ? 'Reopen' : 'Got it',
+                      text: isDone ? t('dash.reopen') : t('dash.got_it'),
                       onClick: async () => {
-                        await apiFetch(`/api/targets/${t.id}`, {
+                        await apiFetch(`/api/targets/${tgt.id}`, {
                           method: 'PUT',
                           body: {
-                            title: t.title,
-                            game: t.game,
-                            target_type: t.target_type,
-                            target_price_eur: t.target_price_eur,
-                            priority: t.priority,
-                            link_url: t.link_url,
-                            notes: t.notes,
+                            title: tgt.title,
+                            game: tgt.game,
+                            target_type: tgt.target_type,
+                            target_price_eur: tgt.target_price_eur,
+                            priority: tgt.priority,
+                            link_url: tgt.link_url,
+                            notes: tgt.notes,
                             status: isDone ? 'hunting' : 'acquired',
                           },
                         });
@@ -2606,9 +2785,9 @@ async function renderDashboardView(root) {
                     el('button', {
                       type: 'button',
                       className: 'btn btn-secondary btn-xs',
-                      text: 'Edit',
+                      text: t('common.edit'),
                       onClick: () =>
-                        openNextTargetModal(t, () => {
+                        openNextTargetModal(tgt, () => {
                           renderDashboardView(root);
                         }),
                     }),
@@ -2616,9 +2795,9 @@ async function renderDashboardView(root) {
                       type: 'button',
                       className: 'btn btn-danger btn-xs',
                       text: '✕',
-                      'aria-label': `Delete ${t.title}`,
+                      'aria-label': `Delete ${tgt.title}`,
                       onClick: async () => {
-                        await apiFetch(`/api/targets/${t.id}`, { method: 'DELETE' });
+                        await apiFetch(`/api/targets/${tgt.id}`, { method: 'DELETE' });
                         renderDashboardView(root);
                       },
                     })
@@ -2630,17 +2809,20 @@ async function renderDashboardView(root) {
     );
 
     // 5. "Stock" in a list format
-    const stockCountEl = el('span', { className: 'row-count', text: `${stockItems.length} items` });
+    const stockCountEl = el('span', {
+      className: 'row-count',
+      text: t('common.items_count', { count: stockItems.length }),
+    });
     const stockListEl = el('ul', { className: 'dash-list' });
 
     const stockRowEls = stockItems.map((item) => {
       const linkBtn = item.cardmarket_url ? formatUrlLinkButton(item.cardmarket_url) : null;
       const metaPills = [
         item.game && el('span', { className: 'pill pill-mapped', text: item.game }),
-        item.stock_type && el('span', { className: 'cash-detail-chip', text: item.stock_type }),
+        item.stock_type && el('span', { className: 'cash-detail-chip', text: translateDomainLabel(item.stock_type) }),
         item.language && el('span', { className: 'cash-detail-chip', text: item.language }),
         item.lot && el('span', { className: 'cash-detail-chip mono', text: item.lot }),
-        item.is_manual_price && el('span', { className: 'pill pill-found', text: 'Manual €' }),
+        item.is_manual_price && el('span', { className: 'pill pill-found', text: t('dash.manual_badge') }),
       ].filter(Boolean);
 
       const mktTrendClass =
@@ -2695,14 +2877,14 @@ async function renderDashboardView(root) {
           el(
             'div',
             { className: 'stock-price-box' },
-            el('div', { className: 'stock-price-kicker', text: 'Buying Price' }),
+            el('div', { className: 'stock-price-kicker', text: t('dash.buying_price') }),
             el('div', {
               className: 'dash-list-amount',
               text: item.unit_price || item.total_cost || '—',
             }),
             el('div', {
               className: 'dash-list-sub',
-              text: `Qty ${item.quantity} · ${item.total_cost || '—'}`,
+              text: `${t('common.qty')} ${item.quantity} · ${item.total_cost || '—'}`,
             })
           ),
           el(
@@ -2710,19 +2892,22 @@ async function renderDashboardView(root) {
             { className: 'stock-price-box' },
             el('div', {
               className: 'stock-price-kicker',
-              text: item.is_manual_price ? 'Market (Manual)' : 'Market (-20%)',
+              text: item.is_manual_price ? t('dash.market_manual') : t('dash.market_auto'),
             }),
             mktPriceNode,
             el('div', {
               className: `dash-list-sub ${mktTrendClass}`,
-              text: item.total_market_eur != null ? `Total: ${item.total_market_formatted}` : 'Not priced',
+              text:
+                item.total_market_eur != null
+                  ? `${t('common.total')}: ${item.total_market_formatted}`
+                  : t('dash.not_priced'),
             })
           ),
           el('button', {
             type: 'button',
             className: 'btn btn-secondary btn-xs',
-            text: 'Edit €',
-            title: 'Set a custom current market price for this item',
+            text: t('dash.edit_eur'),
+            title: t('dash.edit_eur_title'),
             onClick: () =>
               openMarketPriceOverrideModal(item, () => {
                 renderDashboardView(root);
@@ -2737,7 +2922,7 @@ async function renderDashboardView(root) {
     function filterStockList() {
       const q = stockSearch.value.trim().toLowerCase();
       const g = gameSelect.value;
-      const t = typeSelect.value;
+      const st = typeSelect.value;
       let visible = 0;
       for (const { li, item } of stockRowEls) {
         const matchQ =
@@ -2747,15 +2932,15 @@ async function renderDashboardView(root) {
           item.lot.toLowerCase().includes(q) ||
           item.game.toLowerCase().includes(q);
         const matchG = !g || item.game === g;
-        const matchT = !t || item.stock_type === t;
+        const matchT = !st || item.stock_type === st;
         const show = matchQ && matchG && matchT;
         li.hidden = !show;
         if (show) visible++;
       }
       stockCountEl.textContent =
         visible === stockItems.length
-          ? `${stockItems.length} items`
-          : `Showing ${visible} of ${stockItems.length} items`;
+          ? t('common.items_count', { count: stockItems.length })
+          : t('common.items_showing', { visible, total: stockItems.length });
     }
 
     stockSearch.addEventListener('input', filterStockList);
@@ -2775,19 +2960,19 @@ async function renderDashboardView(root) {
             el('h2', {
               className: 'card-title',
               text: data.stock_total_formatted
-                ? `Stock (${data.stock_total_formatted})`
-                : 'Stock',
+                ? `${t('dash.stock_title')} (${data.stock_total_formatted})`
+                : t('dash.stock_title'),
             }),
             el('p', {
               className: 'card-subtitle',
-              text: 'Current inventory of cards & sealed products from the Stock sheet',
+              text: t('dash.stock_sub'),
             })
           ),
           el(
             'div',
             { className: 'button-row' },
-            el('a', { href: '#market', className: 'btn btn-secondary btn-xs', text: 'Live EUR Valuation' }),
-            el('a', { href: '#sheet/stock', className: 'btn btn-primary btn-xs', text: 'Open Stock Sheet' })
+            el('a', { href: '#market', className: 'btn btn-secondary btn-xs', text: t('dash.live_valuation') }),
+            el('a', { href: '#sheet/stock', className: 'btn btn-primary btn-xs', text: t('dash.open_stock_sheet') })
           )
         ),
         stockItems.length > 0
@@ -2802,36 +2987,34 @@ async function renderDashboardView(root) {
               ),
               el('div', { className: 'stock-list-scroll' }, stockListEl)
             )
-          : el('p', { className: 'card-subtitle', text: 'No items found in the Stock worksheet yet.' })
+          : el('p', { className: 'card-subtitle', text: t('dash.no_stock_items') })
       )
     );
 
     root.replaceChildren(stack);
   } catch (err) {
-    root.replaceChildren(renderSetupRequired('Could not load Dashboard', err.message));
+    root.replaceChildren(renderSetupRequired(t('setup.dashboard_error'), err.message));
   }
 }
 
 async function renderWorksheetView(root, sheetKey) {
   const decoded = decodeURIComponent(sheetKey);
-  const displayTitle = EXPECTED_TITLES[decoded] || decoded;
+  const displayTitle = translateSheetTitle(decoded);
   document.getElementById('page-title').textContent = displayTitle;
 
   if (!state.status?.authenticated || !state.status?.spreadsheet_configured) {
     root.replaceChildren(
-      renderSetupRequired(
-        'Spreadsheet Not Connected',
-        'Connect your Google account and configure your Google Sheets URL in Settings first.'
-      )
+      renderSetupRequired(t('setup.not_connected_title'), t('setup.not_connected_desc'))
     );
     return;
   }
 
-  root.replaceChildren(el('div', { className: 'card', text: `Loading ${displayTitle}…` }));
+  root.replaceChildren(el('div', { className: 'card', text: t('ws.loading', { title: displayTitle }) }));
 
   try {
     const data = await apiFetch(`/api/worksheets/${encodeURIComponent(decoded)}`);
-    document.getElementById('page-title').textContent = data.resolved_title;
+    const localizedTitle = translateSheetTitle(decoded) || data.resolved_title;
+    document.getElementById('page-title').textContent = localizedTitle;
 
     const stack = el('div', { className: 'section-stack' });
 
@@ -2879,16 +3062,16 @@ async function renderWorksheetView(root, sheetKey) {
               el(
                 'div',
                 {},
-                el('h2', { className: 'card-title', text: 'Participants & Monthly Contributions' }),
+                el('h2', { className: 'card-title', text: t('ws.reglages_participants') }),
                 el('p', {
                   className: 'card-subtitle',
-                  text: 'Read-only configuration from your Réglages worksheet',
+                  text: t('ws.reglages_participants_sub'),
                 })
               )
             ),
             el(
               'div',
-              { className: 'table-wrapper', tabindex: '0', role: 'region', 'aria-label': 'Participants' },
+              { className: 'table-wrapper', tabindex: '0', role: 'region', 'aria-label': t('ws.reglages_participants') },
               el(
                 'table',
                 { className: 'data-table' },
@@ -2898,11 +3081,11 @@ async function renderWorksheetView(root, sheetKey) {
                   el(
                     'tr',
                     {},
-                    el('th', { scope: 'col', text: 'Participant' }),
-                    el('th', { scope: 'col', text: 'Mensualité' }),
-                    el('th', { scope: 'col', text: 'Report initial' }),
-                    el('th', { scope: 'col', text: 'Cumul déc. 2026' }),
-                    el('th', { scope: 'col', text: 'Note' })
+                    el('th', { scope: 'col', text: t('ws.reglages_col_participant') }),
+                    el('th', { scope: 'col', text: t('ws.reglages_col_monthly') }),
+                    el('th', { scope: 'col', text: t('ws.reglages_col_carryover') }),
+                    el('th', { scope: 'col', text: t('ws.reglages_col_cumul') }),
+                    el('th', { scope: 'col', text: t('ws.reglages_col_note') })
                   )
                 ),
                 el(
@@ -2912,11 +3095,11 @@ async function renderWorksheetView(root, sheetKey) {
                     el(
                       'tr',
                       {},
-                      el('td', { dataset: { label: 'Participant' } }, el('strong', { text: r[0] })),
-                      el('td', { className: 'num-cell', dataset: { label: 'Mensualité' }, text: r[1] }),
-                      el('td', { className: 'num-cell', dataset: { label: 'Report initial' }, text: r[2] || '—' }),
-                      el('td', { className: 'num-cell', dataset: { label: 'Cumul déc. 2026' }, text: r[3] }),
-                      el('td', { dataset: { label: 'Note' }, text: r[4] || '—' })
+                      el('td', { dataset: { label: t('ws.reglages_col_participant') } }, el('strong', { text: r[0] })),
+                      el('td', { className: 'num-cell', dataset: { label: t('ws.reglages_col_monthly') }, text: r[1] }),
+                      el('td', { className: 'num-cell', dataset: { label: t('ws.reglages_col_carryover') }, text: r[2] || '—' }),
+                      el('td', { className: 'num-cell', dataset: { label: t('ws.reglages_col_cumul') }, text: r[3] }),
+                      el('td', { dataset: { label: t('ws.reglages_col_note') }, text: r[4] || '—' })
                     )
                   )
                 )
@@ -2937,8 +3120,8 @@ async function renderWorksheetView(root, sheetKey) {
               el(
                 'div',
                 {},
-                el('h2', { className: 'card-title', text: 'Key Workbook Parameters' }),
-                el('p', { className: 'card-subtitle', text: 'Core rules & equity reprise values' })
+                el('h2', { className: 'card-title', text: t('ws.reglages_params') }),
+                el('p', { className: 'card-subtitle', text: t('ws.reglages_params_sub') })
               )
             ),
             el(
@@ -2961,13 +3144,13 @@ async function renderWorksheetView(root, sheetKey) {
         el(
           'details',
           { className: 'card raw-details' },
-          el('summary', { text: `Show full raw Réglages table (${data.total_rows} rows)` }),
+          el('summary', { text: t('ws.reglages_raw', { count: data.total_rows }) }),
           el(
             'div',
             { style: 'margin-top:12px;' },
             renderDataTableCard({
-              title: data.resolved_title,
-              subtitle: `Last synced ${formatTimestamp(data.synced_at)}`,
+              title: localizedTitle,
+              subtitle: t('sync.last_synced', { time: formatTimestamp(data.synced_at) }),
               columns: data.columns,
               rows: data.rows,
               editable: false,
@@ -2993,10 +3176,10 @@ async function renderWorksheetView(root, sheetKey) {
             el(
               'div',
               {},
-              el('h2', { className: 'card-title', text: `${data.resolved_title} — Key Values` }),
+              el('h2', { className: 'card-title', text: t('ws.bilan_kv', { title: localizedTitle }) }),
               el('p', {
                 className: 'card-subtitle',
-                text: 'Read-only calculated values from your workbook',
+                text: t('ws.bilan_kv_sub'),
               })
             )
           ),
@@ -3215,8 +3398,11 @@ async function renderWorksheetView(root, sheetKey) {
 
     stack.appendChild(
       renderDataTableCard({
-        title: data.resolved_title,
-        subtitle: `${data.total_rows} rows · Last synced ${formatTimestamp(data.synced_at)}`,
+        title: localizedTitle,
+        subtitle: t('ws.subtitle_rows', {
+          count: data.total_rows,
+          time: formatTimestamp(data.synced_at),
+        }),
         columns: data.columns,
         rows: data.rows,
         editable: data.editable,
@@ -3236,12 +3422,12 @@ async function renderWorksheetView(root, sheetKey) {
       el(
         'div',
         { className: 'card empty-state' },
-        el('h2', { text: `Worksheet "${displayTitle}" Unavailable` }),
+        el('h2', { text: t('setup.ws_unavailable', { title: displayTitle }) }),
         el('p', { text: err.message }),
         el('a', {
           href: '#explorer',
           className: 'btn btn-primary',
-          text: 'Inspect & Map Worksheets',
+          text: t('setup.inspect_map'),
         })
       )
     );
@@ -3249,19 +3435,16 @@ async function renderWorksheetView(root, sheetKey) {
 }
 
 async function renderExplorerView(root) {
-  document.getElementById('page-title').textContent = 'Workbook Explorer';
+  document.getElementById('page-title').textContent = t('nav.explorer');
 
   if (!state.status?.authenticated || !state.status?.spreadsheet_configured) {
     root.replaceChildren(
-      renderSetupRequired(
-        'Connect Spreadsheet to Explore',
-        'Sign in with Google and enter your spreadsheet URL in Settings to inspect worksheets, headers, and sample rows.'
-      )
+      renderSetupRequired(t('setup.explorer_title'), t('setup.explorer_desc'))
     );
     return;
   }
 
-  root.replaceChildren(el('div', { className: 'card', text: 'Discovering worksheets…' }));
+  root.replaceChildren(el('div', { className: 'card', text: t('explorer.loading') }));
 
   try {
     const overview = await apiFetch('/api/worksheets');
@@ -3274,15 +3457,16 @@ async function renderExplorerView(root) {
     const sheetTitles = overview.discovered.map((d) => d.title);
 
     for (const item of overview.expected) {
+      const displayName = translateSheetTitle(item.key);
       const select = el(
         'select',
-        { className: 'select', 'aria-label': `Map ${item.expected_name}` },
-        el('option', { value: '', text: `Auto-detect ("${item.expected_name}")` }),
-        ...sheetTitles.map((t) =>
+        { className: 'select', 'aria-label': displayName },
+        el('option', { value: '', text: t('explorer.auto_detect', { name: item.expected_name }) }),
+        ...sheetTitles.map((title) =>
           el('option', {
-            value: t,
-            text: t,
-            selected: overview.worksheet_mapping[item.key] === t,
+            value: title,
+            text: title,
+            selected: overview.worksheet_mapping[item.key] === title,
           })
         )
       );
@@ -3292,7 +3476,7 @@ async function renderExplorerView(root) {
         el(
           'div',
           { className: 'mapping-row' },
-          el('strong', { text: item.expected_name }),
+          el('strong', { text: displayName }),
           el('span', { className: `pill pill-${item.status}`, text: item.status }),
           select
         )
@@ -3302,7 +3486,7 @@ async function renderExplorerView(root) {
     const saveMappingBtn = el('button', {
       type: 'button',
       className: 'btn btn-primary',
-      text: 'Save Worksheet Mapping',
+      text: t('explorer.save_mapping'),
       onClick: async () => {
         saveMappingBtn.disabled = true;
         try {
@@ -3315,10 +3499,10 @@ async function renderExplorerView(root) {
             body: { worksheet_mapping },
           });
           await refreshSidebarOverview();
-          setBanner('success', 'Worksheet mapping saved.');
+          setBanner('success', t('explorer.mapping_saved'));
           await renderExplorerView(root);
         } catch (err) {
-          setBanner('error', `Failed to save mapping: ${err.message}`);
+          setBanner('error', t('explorer.mapping_err', { error: err.message }));
         } finally {
           saveMappingBtn.disabled = false;
         }
@@ -3335,10 +3519,10 @@ async function renderExplorerView(root) {
           el(
             'div',
             {},
-            el('h2', { className: 'card-title', text: 'Expected Worksheet Mapping' }),
+            el('h2', { className: 'card-title', text: t('explorer.map_title') }),
             el('p', {
               className: 'card-subtitle',
-              text: 'If you renamed any tab in Google Sheets, map it here without changing any code.',
+              text: t('explorer.map_sub'),
             })
           ),
           saveMappingBtn
@@ -3384,7 +3568,7 @@ async function renderExplorerView(root) {
                 )
               )
             )
-          : el('p', { className: 'card-subtitle', text: 'No data rows detected in this sheet.' });
+          : el('p', { className: 'card-subtitle', text: t('explorer.no_rows') });
 
       stack.appendChild(
         el(
@@ -3399,13 +3583,18 @@ async function renderExplorerView(root) {
               el('h3', { className: 'card-title', text: ws.title }),
               el('p', {
                 className: 'card-subtitle',
-                text: `Grid: ${ws.row_count} × ${ws.column_count} · ${ws.non_empty_rows} non-empty rows · ${ws.headers.length} detected columns`,
+                text: t('explorer.grid_meta', {
+                  rows: ws.row_count,
+                  cols: ws.column_count,
+                  nonEmpty: ws.non_empty_rows,
+                  headers: ws.headers.length,
+                }),
               })
             ),
             el('a', {
               href: `#sheet/${encodeURIComponent(ws.title)}`,
               className: 'btn btn-secondary',
-              text: 'Open Full Sheet',
+              text: t('explorer.open_full'),
             })
           ),
           sampleTable
@@ -3415,12 +3604,12 @@ async function renderExplorerView(root) {
 
     root.replaceChildren(stack);
   } catch (err) {
-    root.replaceChildren(renderSetupRequired('Discovery Failed', err.message));
+    root.replaceChildren(renderSetupRequired(t('setup.discovery_error'), err.message));
   }
 }
 
 async function renderSettingsView(root) {
-  document.getElementById('page-title').textContent = 'Settings';
+  document.getElementById('page-title').textContent = t('nav.settings');
   await refreshStatus();
   const s = state.status;
 
@@ -3429,14 +3618,53 @@ async function renderSettingsView(root) {
   if (hashQuery) {
     const params = new URLSearchParams(hashQuery);
     if (params.get('connected') === '1') {
-      setBanner('success', 'Google account connected with read-only Sheets access.');
+      setBanner('success', t('settings.connected_ok'));
     } else if (params.get('auth_error')) {
-      setBanner('error', `Google authorization failed: ${params.get('auth_error')}`);
+      setBanner('error', t('settings.auth_err', { error: params.get('auth_error') }));
     }
     history.replaceState(null, '', '#settings');
   }
 
   const stack = el('div', { className: 'section-stack' });
+
+  // 0. Language & Appearance Card (English default + French option)
+  const currentLang = getLang();
+  const langSelect = el(
+    'select',
+    { id: 'language-select', className: 'select', 'aria-label': t('settings.lang_label') },
+    el('option', { value: 'en', text: t('settings.lang_en'), selected: currentLang === 'en' }),
+    el('option', { value: 'fr', text: t('settings.lang_fr'), selected: currentLang === 'fr' })
+  );
+  langSelect.addEventListener('change', async () => {
+    setLang(langSelect.value);
+    renderTopbarStatus();
+    await refreshSidebarOverview();
+    setBanner('success', t('settings.lang_saved'));
+    await renderSettingsView(root);
+  });
+
+  stack.appendChild(
+    el(
+      'section',
+      { className: 'card' },
+      el(
+        'div',
+        { className: 'card-header' },
+        el(
+          'div',
+          {},
+          el('h2', { className: 'card-title', text: t('settings.lang_title') }),
+          el('p', { className: 'card-subtitle', text: t('settings.lang_sub') })
+        )
+      ),
+      el(
+        'div',
+        { className: 'field', style: 'max-width:340px;' },
+        el('label', { for: 'language-select', text: t('settings.lang_label') }),
+        langSelect
+      )
+    )
+  );
 
   // 1. Google Account & OAuth Credentials Card
   const isDesktopApp = Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
@@ -3446,19 +3674,16 @@ async function renderSettingsView(root) {
         type: 'button',
         className: 'btn btn-primary',
         disabled: !s?.oauth_configured,
-        text: s?.authenticated ? 'Reconnect Google Account' : 'Connect Google Account',
+        text: s?.authenticated ? t('settings.reconnect_google') : t('settings.connect_google'),
         onClick: async () => {
           try {
             await apiFetch('/api/auth/google/open-browser', { method: 'POST' });
-            setBanner(
-              'info',
-              'Opened Google Sign-In in your browser. Complete sign-in there and Archon will connect automatically.'
-            );
+            setBanner('info', t('settings.browser_opened'));
             const waitTimer = setInterval(async () => {
               await refreshStatus();
               if (state.status?.authenticated && state.status?.write_enabled) {
                 clearInterval(waitTimer);
-                setBanner('success', 'Google account connected!');
+                setBanner('success', t('settings.connected_ok'));
                 if (state.currentRoute === 'settings') await renderSettingsView(root);
               }
             }, 2000);
@@ -3471,7 +3696,7 @@ async function renderSettingsView(root) {
     : el('a', {
         href: '/api/auth/google/start',
         className: 'btn btn-primary',
-        text: s?.authenticated ? 'Reconnect Google Account' : 'Connect Google Account',
+        text: s?.authenticated ? t('settings.reconnect_google') : t('settings.connect_google'),
       });
 
   const clientIdInput = el('input', {
@@ -3489,7 +3714,7 @@ async function renderSettingsView(root) {
   const saveOauthBtn = el('button', {
     type: 'submit',
     className: 'btn btn-secondary',
-    text: 'Save Credentials to Keychain',
+    text: t('settings.save_keychain'),
   });
 
   const oauthCredsForm = el(
@@ -3497,9 +3722,7 @@ async function renderSettingsView(root) {
     { open: !s?.oauth_configured, style: 'margin-top:16px;' },
     el('summary', {
       style: 'cursor:pointer; font-size:13px; font-weight:600; color:var(--text-muted); margin-bottom:10px;',
-      text: s?.oauth_configured
-        ? 'Update Google OAuth Client ID & Secret (already configured)'
-        : 'Step 1: Enter Google OAuth Client ID & Secret (saved in OS Keychain)',
+      text: s?.oauth_configured ? t('settings.oauth_update') : t('settings.oauth_step1'),
     }),
     el(
       'form',
@@ -3519,7 +3742,7 @@ async function renderSettingsView(root) {
             clientIdInput.value = '';
             clientSecretInput.value = '';
             await refreshStatus();
-            setBanner('success', 'Google OAuth credentials saved securely in your OS Keychain.');
+            setBanner('success', t('settings.oauth_saved'));
             await renderSettingsView(root);
           } catch (err) {
             setBanner('error', err.message);
@@ -3531,17 +3754,17 @@ async function renderSettingsView(root) {
       el(
         'div',
         { className: 'field' },
-        el('label', { for: 'oauth-client-id', text: 'Google Client ID' }),
+        el('label', { for: 'oauth-client-id', text: t('settings.client_id') }),
         clientIdInput
       ),
       el(
         'div',
         { className: 'field' },
-        el('label', { for: 'oauth-client-secret', text: 'Google Client Secret' }),
+        el('label', { for: 'oauth-client-secret', text: t('settings.client_secret') }),
         clientSecretInput,
         el('span', {
           className: 'field-hint',
-          text: 'Stored locally in macOS Keychain / Windows Credential Manager. Never shared with the browser.',
+          text: t('settings.keychain_hint'),
         })
       ),
       el('div', { className: 'button-row' }, saveOauthBtn)
@@ -3557,24 +3780,22 @@ async function renderSettingsView(root) {
       el(
         'div',
         {},
-        el('h2', { className: 'card-title', text: 'Google Account (OAuth 2.0 · Safe Write Mode)' }),
+        el('h2', { className: 'card-title', text: t('settings.google_title') }),
         el('p', {
           className: 'card-subtitle',
-          text: 'Uses PKCE + state validation. Tokens are stored in your OS Keychain. Safe Write Mode lets you edit Achats, Ventes, Frais & Historique 2026 with formula locks.',
+          text: t('settings.google_sub'),
         })
       ),
       el('span', {
         className: `pill ${s?.authenticated ? 'pill-found' : 'pill-missing'}`,
-        text: s?.authenticated ? 'Connected' : 'Not Connected',
+        text: s?.authenticated ? t('settings.connected') : t('settings.not_connected'),
       })
     ),
     !s?.oauth_configured
       ? el(
           'div',
           { className: 'banner banner-warning', style: 'margin:0 0 14px 0;' },
-          el('span', {
-            text: 'Enter your Google Client ID and Client Secret below to enable Google sign-in (saved securely in your OS Keychain—no .env file required).',
-          })
+          el('span', { text: t('settings.oauth_missing_warn') })
         )
       : null,
     el(
@@ -3583,16 +3804,16 @@ async function renderSettingsView(root) {
       el(
         'div',
         { className: 'kv-item' },
-        el('span', { className: 'kv-label', text: 'Connected Account' }),
-        el('span', { className: 'kv-val', text: s?.account_email || 'None' })
+        el('span', { className: 'kv-label', text: t('settings.connected_account') }),
+        el('span', { className: 'kv-val', text: s?.account_email || t('common.none') })
       ),
       el(
         'div',
         { className: 'kv-item' },
-        el('span', { className: 'kv-label', text: 'Permission Scope' }),
+        el('span', { className: 'kv-label', text: t('settings.permission_scope') }),
         el('span', {
           className: 'kv-val mono',
-          text: s?.write_enabled ? 'spreadsheets (Safe Write)' : 'spreadsheets.readonly',
+          text: s?.write_enabled ? `spreadsheets (${t('mode.safe_write')})` : 'spreadsheets.readonly',
         })
       )
     ),
@@ -3604,12 +3825,12 @@ async function renderSettingsView(root) {
         ? el('button', {
             type: 'button',
             className: 'btn btn-danger',
-            text: 'Disconnect Account',
+            text: t('settings.disconnect'),
             onClick: async () => {
               await apiFetch('/api/auth/google/disconnect', { method: 'POST' });
               state.overview = null;
               await refreshStatus();
-              setBanner('info', 'Disconnected Google account and cleared Keychain credentials.');
+              setBanner('info', t('settings.disconnected_msg'));
               await renderSettingsView(root);
             },
           })
@@ -3634,7 +3855,12 @@ async function renderSettingsView(root) {
     ...[15, 30, 60, 120, 300, 600].map((sec) =>
       el('option', {
         value: String(sec),
-        text: sec < 60 ? `Every ${sec} seconds` : `Every ${sec / 60} minute${sec === 60 ? '' : 's'}`,
+        text:
+          sec < 60
+            ? t('settings.every_secs', { n: sec })
+            : sec === 60
+              ? t('settings.every_min')
+              : t('settings.every_mins', { n: sec / 60 }),
         selected: (s?.refresh_interval_secs || 60) === sec,
       })
     )
@@ -3645,16 +3871,16 @@ async function renderSettingsView(root) {
   const saveBtn = el('button', {
     type: 'submit',
     className: 'btn btn-primary',
-    text: 'Save Connection',
+    text: t('settings.save_conn'),
   });
 
   const testBtn = el('button', {
     type: 'button',
     className: 'btn btn-secondary',
-    text: 'Test Connection',
+    text: t('settings.test_conn'),
     onClick: async () => {
       testBtn.disabled = true;
-      testResultBox.replaceChildren(el('span', { className: 'field-hint', text: 'Testing connection…' }));
+      testResultBox.replaceChildren(el('span', { className: 'field-hint', text: t('settings.testing') }));
       try {
         const res = await apiFetch('/api/config/test', {
           method: 'POST',
@@ -3665,7 +3891,11 @@ async function renderSettingsView(root) {
             'div',
             { className: 'banner banner-success', style: 'margin:0;' },
             el('span', {
-              text: `Connected to "${res.spreadsheet_title}" (${res.worksheet_count} worksheets: ${res.worksheet_names.join(', ')})`,
+              text: t('settings.test_ok', {
+                title: res.spreadsheet_title,
+                count: res.worksheet_count,
+                names: res.worksheet_names.join(', '),
+              }),
             })
           )
         );
@@ -3700,7 +3930,7 @@ async function renderSettingsView(root) {
           });
           await refreshStatus();
           await refreshSidebarOverview();
-          setBanner('success', 'Spreadsheet connection saved.');
+          setBanner('success', t('settings.conn_saved'));
           await renderSettingsView(root);
         } catch (err) {
           setBanner('error', err.message);
@@ -3712,17 +3942,17 @@ async function renderSettingsView(root) {
     el(
       'div',
       { className: 'field' },
-      el('label', { for: 'spreadsheet-input', text: 'Google Sheets URL or Spreadsheet ID' }),
+      el('label', { for: 'spreadsheet-input', text: t('settings.url_label') }),
       urlInput,
       el('span', {
         className: 'field-hint',
-        text: 'Paste the normal link from your browser address bar, or paste the spreadsheet ID directly.',
+        text: t('settings.url_hint'),
       })
     ),
     el(
       'div',
       { className: 'field' },
-      el('label', { for: 'refresh-interval-select', text: 'Automatic Refresh Interval' }),
+      el('label', { for: 'refresh-interval-select', text: t('settings.interval_label') }),
       intervalSelect
     ),
     el('div', { className: 'button-row' }, saveBtn, testBtn),
@@ -3738,10 +3968,10 @@ async function renderSettingsView(root) {
       el(
         'div',
         {},
-        el('h2', { className: 'card-title', text: 'Spreadsheet Connection' }),
+        el('h2', { className: 'card-title', text: t('settings.sheet_title') }),
         el('p', {
           className: 'card-subtitle',
-          text: 'Your private spreadsheet remains editable only in Google Sheets.',
+          text: t('settings.sheet_sub'),
         })
       )
     ),
@@ -3751,19 +3981,19 @@ async function renderSettingsView(root) {
       el(
         'div',
         { className: 'kv-item' },
-        el('span', { className: 'kv-label', text: 'Spreadsheet Name' }),
-        el('span', { className: 'kv-val', text: s?.spreadsheet_title || 'Not loaded yet' })
+        el('span', { className: 'kv-label', text: t('settings.sheet_name') }),
+        el('span', { className: 'kv-val', text: s?.spreadsheet_title || t('settings.sheet_not_loaded') })
       ),
       el(
         'div',
         { className: 'kv-item' },
-        el('span', { className: 'kv-label', text: 'Spreadsheet ID' }),
-        el('span', { className: 'kv-val mono', text: s?.spreadsheet_id || 'None' })
+        el('span', { className: 'kv-label', text: t('settings.sheet_id') }),
+        el('span', { className: 'kv-val mono', text: s?.spreadsheet_id || t('common.none') })
       ),
       el(
         'div',
         { className: 'kv-item' },
-        el('span', { className: 'kv-label', text: 'Last Successful Sync' }),
+        el('span', { className: 'kv-label', text: t('settings.last_sync') }),
         el('span', { className: 'kv-val', text: formatTimestamp(s?.sync?.last_synced_at) })
       )
     ),
@@ -3775,22 +4005,25 @@ async function renderSettingsView(root) {
   if (window.__TAURI__?.core?.invoke) {
     const updateMsg = el('span', {
       className: 'field-hint',
-      text: 'Checks GitHub Releases for signed macOS & Windows updates.',
+      text: t('settings.updates_hint'),
     });
     const checkBtn = el('button', {
       type: 'button',
       className: 'btn btn-secondary',
-      text: 'Check for Updates',
+      text: t('settings.check_updates'),
       onClick: async () => {
         checkBtn.disabled = true;
-        updateMsg.textContent = 'Checking GitHub Releases…';
+        updateMsg.textContent = t('settings.checking_updates');
         try {
           const res = await window.__TAURI__.core.invoke('check_for_update');
           if (res.available) {
-            updateMsg.textContent = `Archon v${res.version} is available (current: v${res.current_version}).`;
+            updateMsg.textContent = t('settings.update_avail', {
+              version: res.version,
+              current: res.current_version,
+            });
             showUpdateAvailableBanner(res);
           } else {
-            updateMsg.textContent = `You are up to date (Archon v${res.current_version}).`;
+            updateMsg.textContent = t('settings.up_to_date', { current: res.current_version });
           }
         } catch (err) {
           updateMsg.textContent = String(err);
@@ -3810,10 +4043,10 @@ async function renderSettingsView(root) {
           el(
             'div',
             {},
-            el('h2', { className: 'card-title', text: 'Desktop App Updates' }),
+            el('h2', { className: 'card-title', text: t('settings.updates_title') }),
             el('p', {
               className: 'card-subtitle',
-              text: 'Archon checks automatically on startup for new signed releases.',
+              text: t('settings.updates_sub'),
             })
           ),
           checkBtn
@@ -3867,7 +4100,7 @@ function renderBreakdownCard(title, subtitle, buckets) {
       )
     ),
     buckets.length === 0
-      ? el('p', { className: 'card-subtitle', text: 'No stock data available yet.' })
+      ? el('p', { className: 'card-subtitle', text: t('analyse.no_stock_data') })
       : el(
           'ul',
           { className: 'dash-list' },
@@ -3882,10 +4115,14 @@ function renderBreakdownCard(title, subtitle, buckets) {
               el(
                 'div',
                 { className: 'dash-list-text', style: 'flex:1; min-width:180px;' },
-                el('span', { className: 'dash-list-title', text: b.label }),
+                el('span', { className: 'dash-list-title', text: translateDomainLabel(b.label) }),
                 el('span', {
                   className: 'dash-list-sub',
-                  text: `${b.item_count} lots · ${b.total_quantity} units · ${b.share_pct.toFixed(1)}% of portfolio`,
+                  text: t('analyse.bucket_meta', {
+                    lots: b.item_count,
+                    units: b.total_quantity,
+                    share: b.share_pct.toFixed(1),
+                  }),
                 }),
                 el(
                   'div',
@@ -3908,7 +4145,7 @@ function renderBreakdownCard(title, subtitle, buckets) {
                         className: `dash-list-sub ${pnlTone}`,
                         text: `Mkt: ${b.market_formatted} · ${b.pnl_formatted}${roiText}`,
                       })
-                    : el('div', { className: 'dash-list-sub', text: 'Cost basis' })
+                    : el('div', { className: 'dash-list-sub', text: t('analyse.cost_basis') })
                 )
               )
             );
@@ -3936,8 +4173,8 @@ function renderTrendAssetsCard(title, subtitle, items, mode) {
           className: 'card-subtitle',
           text:
             mode === 'concentration'
-              ? 'No stock positions found.'
-              : 'Sync Market Prices to compute live market gainers & losers.',
+              ? t('analyse.no_positions')
+              : t('analyse.sync_for_trends'),
         })
       : el(
           'ul',
@@ -3970,7 +4207,7 @@ function renderTrendAssetsCard(title, subtitle, items, mode) {
                   el('span', { className: 'dash-list-title', text: item.name }),
                   el('span', {
                     className: 'dash-list-sub',
-                    text: `${item.game} · ${item.stock_type} · ${item.language} · Qty ${item.quantity}`,
+                    text: `${item.game} · ${translateDomainLabel(item.stock_type)} · ${item.language} · ${t('common.qty')} ${item.quantity}`,
                   })
                 )
               ),
@@ -3985,7 +4222,7 @@ function renderTrendAssetsCard(title, subtitle, items, mode) {
                       el('div', { className: 'dash-list-amount', text: item.cost_formatted }),
                       el('div', {
                         className: 'dash-list-sub',
-                        text: `${item.share_pct.toFixed(1)}% of stock`,
+                        text: t('analyse.of_stock', { share: item.share_pct.toFixed(1) }),
                       })
                     )
                   : el(
@@ -4005,7 +4242,7 @@ function renderTrendAssetsCard(title, subtitle, items, mode) {
                           })
                         : el('div', {
                             className: 'dash-list-sub',
-                            text: `Cost: ${item.cost_formatted}`,
+                            text: `${t('common.cost')}: ${item.cost_formatted}`,
                           })
                     )
               )
@@ -4016,19 +4253,16 @@ function renderTrendAssetsCard(title, subtitle, items, mode) {
 }
 
 async function renderAnalyseView(root) {
-  document.getElementById('page-title').textContent = 'Analyse';
+  document.getElementById('page-title').textContent = t('nav.analyse');
 
   if (!state.status?.authenticated || !state.status?.spreadsheet_configured) {
     root.replaceChildren(
-      renderSetupRequired(
-        'Connect Spreadsheet for Portfolio Analysis',
-        'Connect your Google account and configure your workbook in Settings to view portfolio & market analytics.'
-      )
+      renderSetupRequired(t('setup.analyse_title'), t('setup.analyse_desc'))
     );
     return;
   }
 
-  root.replaceChildren(el('div', { className: 'card', text: 'Computing portfolio & market analysis…' }));
+  root.replaceChildren(el('div', { className: 'card', text: t('analyse.loading') }));
 
   try {
     const a = await apiFetch('/api/analyse');
@@ -4043,7 +4277,7 @@ async function renderAnalyseView(root) {
     const roiDisplay =
       a.unrealized_roi_pct != null
         ? `${a.unrealized_roi_pct >= 0 ? '+' : ''}${a.unrealized_roi_pct.toFixed(1)}% ROI`
-        : 'Sync Market Prices for ROI';
+        : t('analyse.sync_for_roi');
 
     // 1. Top Analysis KPIs
     stack.appendChild(
@@ -4053,27 +4287,27 @@ async function renderAnalyseView(root) {
         el(
           'div',
           { className: 'kpi-card tone-neutral' },
-          el('span', { className: 'kpi-label', text: 'Total Stock Invested' }),
+          el('span', { className: 'kpi-label', text: t('analyse.total_invested') }),
           el('span', { className: 'kpi-value', text: a.total_stock_cost_formatted }),
-          el('span', { className: 'kpi-source', text: `${a.total_items} stock positions` })
+          el('span', { className: 'kpi-source', text: t('analyse.positions', { count: a.total_items }) })
         ),
         el(
           'div',
           { className: 'kpi-card tone-accent' },
-          el('span', { className: 'kpi-label', text: 'Live Est. Market (-20%)' }),
+          el('span', { className: 'kpi-label', text: t('analyse.live_market') }),
           el('span', {
             className: 'kpi-value',
             text: a.matched_items > 0 ? a.total_market_formatted : '—',
           }),
           el('span', {
             className: 'kpi-source',
-            text: `${a.matched_items} / ${a.total_items} items priced online`,
+            text: t('analyse.priced_online', { matched: a.matched_items, total: a.total_items }),
           })
         ),
         el(
           'div',
           { className: `kpi-card tone-${pnlTone}` },
-          el('span', { className: 'kpi-label', text: 'Est. Unrealized P&L' }),
+          el('span', { className: 'kpi-label', text: t('analyse.unrealized_pnl') }),
           el('span', {
             className: 'kpi-value',
             text: a.matched_items > 0 ? a.unrealized_pnl_formatted : '—',
@@ -4083,11 +4317,11 @@ async function renderAnalyseView(root) {
         el(
           'div',
           { className: 'kpi-card tone-neutral' },
-          el('span', { className: 'kpi-label', text: 'Diversification' }),
-          el('span', { className: 'kpi-value', text: `${a.by_game.length} Games` }),
+          el('span', { className: 'kpi-label', text: t('analyse.diversification') }),
+          el('span', { className: 'kpi-value', text: t('analyse.games_count', { count: a.by_game.length }) }),
           el('span', {
             className: 'kpi-source',
-            text: `${a.by_type.length} types · ${a.by_language.length} languages`,
+            text: t('analyse.types_langs', { types: a.by_type.length, langs: a.by_language.length }),
           })
         )
       )
@@ -4103,14 +4337,10 @@ async function renderAnalyseView(root) {
       el(
         'div',
         { className: 'analyse-two-col' },
+        renderBreakdownCard(t('analyse.by_game'), t('analyse.by_game_sub'), a.by_game),
         renderBreakdownCard(
-          'Exposure by Game',
-          'Capital allocation & live market P&L per TCG',
-          a.by_game
-        ),
-        renderBreakdownCard(
-          'Sealed vs. Singles & Language',
-          'Risk split across product formats',
+          t('analyse.by_type_lang'),
+          t('analyse.by_type_lang_sub'),
           [...a.by_type, ...a.by_language]
         )
       )
@@ -4121,26 +4351,16 @@ async function renderAnalyseView(root) {
       el(
         'div',
         { className: 'analyse-two-col' },
-        renderTrendAssetsCard(
-          'Top Market Gainers (-20% EU Adj.)',
-          'Positions currently valued above your purchase cost',
-          a.top_gainers,
-          'trend'
-        ),
-        renderTrendAssetsCard(
-          'Underperformers / Watchlist',
-          'Positions currently valued below your purchase cost',
-          a.top_losers,
-          'trend'
-        )
+        renderTrendAssetsCard(t('analyse.top_gainers'), t('analyse.top_gainers_sub'), a.top_gainers, 'trend'),
+        renderTrendAssetsCard(t('analyse.underperformers'), t('analyse.underperformers_sub'), a.top_losers, 'trend')
       )
     );
 
     // 5. Concentration Risk (Largest Positions)
     stack.appendChild(
       renderTrendAssetsCard(
-        'Top Portfolio Concentrations',
-        'Largest individual holdings by share of total capital invested',
+        t('analyse.concentrations'),
+        t('analyse.concentrations_sub'),
         a.top_concentrations,
         'concentration'
       )
@@ -4148,7 +4368,7 @@ async function renderAnalyseView(root) {
 
     root.replaceChildren(stack);
   } catch (err) {
-    root.replaceChildren(renderSetupRequired('Could not load Analyse', err.message));
+    root.replaceChildren(renderSetupRequired(t('setup.analyse_error'), err.message));
   }
 }
 
@@ -4180,13 +4400,15 @@ function openProductMatcherModal(row, onSaved) {
     type: 'search',
     className: 'input search-input',
     value: row.item_name,
-    placeholder: 'Search English card or sealed product name…',
+    placeholder: t('market.matcher_ph'),
   });
 
   const gameSelect = el(
     'select',
     { className: 'select' },
-    ...MARKET_GAMES.map((g) => el('option', { value: g.id, text: g.label }))
+    ...MARKET_GAMES.map((g) =>
+      el('option', { value: g.id, text: g.id === '' ? t('market.all_6_games') : g.label })
+    )
   );
 
   const resultsBox = el('div', { style: 'margin-top:14px;' });
@@ -4195,11 +4417,11 @@ function openProductMatcherModal(row, onSaved) {
     const q = searchInput.value.trim();
     if (q.length < 2) {
       resultsBox.replaceChildren(
-        el('p', { className: 'card-subtitle', text: 'Type at least 2 characters to search.' })
+        el('p', { className: 'card-subtitle', text: t('market.type_2_chars') })
       );
       return;
     }
-    resultsBox.replaceChildren(el('p', { className: 'card-subtitle', text: 'Searching catalog…' }));
+    resultsBox.replaceChildren(el('p', { className: 'card-subtitle', text: t('market.searching_cat') }));
     try {
       const params = new URLSearchParams({ q, limit: '20' });
       if (gameSelect.value) params.set('category_id', gameSelect.value);
@@ -4208,7 +4430,7 @@ function openProductMatcherModal(row, onSaved) {
         resultsBox.replaceChildren(
           el('p', {
             className: 'card-subtitle',
-            text: 'No matches found. Try shorter keywords (e.g. card name or set code like OP-09) or sync the catalog first.',
+            text: t('market.no_matches_hint'),
           })
         );
         return;
@@ -4239,7 +4461,7 @@ function openProductMatcherModal(row, onSaved) {
                     className: 'price-eur price-hover',
                     tabindex: '0',
                     title: p.tcgcsv_price_eur_formatted
-                      ? `TCGCSV price: ${p.tcgcsv_price_eur_formatted}`
+                      ? `TCGCSV: ${p.tcgcsv_price_eur_formatted}`
                       : undefined,
                     dataset: {
                       tooltip: p.tcgcsv_price_eur_formatted
@@ -4249,12 +4471,12 @@ function openProductMatcherModal(row, onSaved) {
                     text: p.market_price_eur_formatted,
                   })
                 : el('div', { className: 'price-eur', text: 'N/A' }),
-              el('div', { className: 'price-usd', text: 'Cardmarket adj. (-20%)' })
+              el('div', { className: 'price-usd', text: t('market.cm_adj') })
             ),
             el('button', {
               type: 'button',
               className: 'btn btn-primary',
-              text: 'Select',
+              text: t('common.select'),
               onClick: async () => {
                 await apiFetch('/api/market/link', {
                   method: 'POST',
@@ -4280,7 +4502,7 @@ function openProductMatcherModal(row, onSaved) {
   const searchBtn = el('button', {
     type: 'button',
     className: 'btn btn-primary',
-    text: 'Search',
+    text: t('common.search'),
     onClick: runSearch,
   });
 
@@ -4289,7 +4511,7 @@ function openProductMatcherModal(row, onSaved) {
       ? el('button', {
           type: 'button',
           className: 'btn btn-danger',
-          text: 'Clear Link',
+          text: t('market.clear_link'),
           onClick: async () => {
             await apiFetch('/api/market/link', {
               method: 'POST',
@@ -4318,13 +4540,13 @@ function openProductMatcherModal(row, onSaved) {
       el(
         'div',
         {},
-        el('h3', { className: 'card-title', text: 'Match Stock Item to Online Price' }),
-        el('p', { className: 'card-subtitle', text: `Sheet item: "${row.item_name}"` })
+        el('h3', { className: 'card-title', text: t('market.matcher_title') }),
+        el('p', { className: 'card-subtitle', text: t('market.matcher_sub', { name: row.item_name }) })
       ),
       el('button', {
         type: 'button',
         className: 'icon-btn',
-        'aria-label': 'Close',
+        'aria-label': t('common.close'),
         text: '✕',
         onClick: () => dialog.close(),
       })
@@ -4348,8 +4570,8 @@ function openProductMatcherModal(row, onSaved) {
 
 async function renderMarketView(root) {
   stopMarketPoller();
-  document.getElementById('page-title').textContent = 'Market Prices (EUR)';
-  root.replaceChildren(el('div', { className: 'card', text: 'Loading market price status…' }));
+  document.getElementById('page-title').textContent = t('market.title');
+  root.replaceChildren(el('div', { className: 'card', text: t('market.loading') }));
 
   try {
     const marketStatus = await apiFetch('/api/market/status');
@@ -4359,8 +4581,8 @@ async function renderMarketView(root) {
     const exportMatchesBtn = el('button', {
       type: 'button',
       className: 'btn btn-secondary',
-      text: 'Export Matches',
-      title: 'Download your matched cards as JSON to share with a partner',
+      text: t('market.export'),
+      title: t('market.export_title'),
       onClick: async () => {
         try {
           const bundle = await apiFetch('/api/market/links/export');
@@ -4371,9 +4593,9 @@ async function renderMarketView(root) {
           a.click();
           a.remove();
           URL.revokeObjectURL(url);
-          setBanner('success', `Exported ${bundle.links.length} card matches to archon-card-matches.json.`);
+          setBanner('success', t('market.export_ok', { count: bundle.links.length }));
         } catch (err) {
-          setBanner('error', `Export failed: ${err.message}`);
+          setBanner('error', t('market.export_err', { error: err.message }));
         }
       },
     });
@@ -4393,10 +4615,10 @@ async function renderMarketView(root) {
           method: 'POST',
           body: bundle,
         });
-        setBanner('success', `Imported ${res.imported} card matches from ${file.name}.`);
+        setBanner('success', t('market.import_ok', { count: res.imported, file: file.name }));
         await renderMarketView(root);
       } catch (err) {
-        setBanner('error', `Import failed: ${err.message}`);
+        setBanner('error', t('market.import_err', { error: err.message }));
       } finally {
         importFileInput.value = '';
       }
@@ -4405,8 +4627,8 @@ async function renderMarketView(root) {
     const importMatchesBtn = el('button', {
       type: 'button',
       className: 'btn btn-secondary',
-      text: 'Import Matches',
-      title: 'Import a partner’s archon-card-matches.json file',
+      text: t('market.import'),
+      title: t('market.import_title'),
       onClick: () => importFileInput.click(),
     });
 
@@ -4414,7 +4636,7 @@ async function renderMarketView(root) {
       type: 'button',
       className: 'btn btn-primary',
       disabled: marketStatus.is_syncing,
-      text: marketStatus.is_syncing ? 'Syncing Prices…' : 'Sync Online Prices (All 6 Games)',
+      text: marketStatus.is_syncing ? t('market.syncing') : t('market.sync_all'),
       onClick: async () => {
         syncBtn.disabled = true;
         await apiFetch('/api/market/sync', { method: 'POST', body: {} });
@@ -4432,11 +4654,13 @@ async function renderMarketView(root) {
           el('span', { className: 'game-stat-name', text: g.game_name }),
           el('span', {
             className: 'game-stat-meta',
-            text: `${g.product_count.toLocaleString()} cards & sealed items`,
+            text: t('market.cards_sealed', { count: g.product_count.toLocaleString(getDateLocale()) }),
           }),
           el('span', {
             className: 'game-stat-meta',
-            text: g.synced_at ? `Updated ${formatTimestamp(g.synced_at)}` : 'Not synced yet',
+            text: g.synced_at
+              ? t('market.updated_at', { time: formatTimestamp(g.synced_at) })
+              : t('sync.not_yet'),
           })
         )
       )
@@ -4452,10 +4676,13 @@ async function renderMarketView(root) {
           el(
             'div',
             {},
-            el('h2', { className: 'card-title', text: 'Online TCG Market Catalog (Cardmarket -20% Adj. in EUR)' }),
+            el('h2', { className: 'card-title', text: t('market.catalog_title') }),
             el('p', {
               className: 'card-subtitle',
-              text: `Source: TCGCSV adjusted -20% for Cardmarket EU (hover any price to see raw TCGCSV EUR) · FX: 1 USD = ${marketStatus.usd_to_eur.toFixed(4)} € (${marketStatus.fx_source})`,
+              text: t('market.catalog_sub', {
+                rate: marketStatus.usd_to_eur.toFixed(4),
+                source: marketStatus.fx_source,
+              }),
             })
           ),
           el('div', { className: 'button-row' }, exportMatchesBtn, importMatchesBtn, importFileInput, syncBtn)
@@ -4471,7 +4698,7 @@ async function renderMarketView(root) {
           ? el(
               'div',
               { className: 'banner banner-error', style: 'margin:0 0 14px 0;' },
-              el('span', { text: `Last catalog sync error: ${marketStatus.last_error}` })
+              el('span', { text: t('market.last_err', { error: marketStatus.last_error }) })
             )
           : null,
         gameGrid
@@ -4493,12 +4720,14 @@ async function renderMarketView(root) {
     const quickInput = el('input', {
       type: 'search',
       className: 'input search-input',
-      placeholder: 'Quick check any card or sealed box (e.g. Nami, Elsa, OP-09, Son Goku)…',
+      placeholder: t('market.quick_ph'),
     });
     const quickGame = el(
       'select',
       { className: 'select' },
-      ...MARKET_GAMES.map((g) => el('option', { value: g.id, text: g.label }))
+      ...MARKET_GAMES.map((g) =>
+        el('option', { value: g.id, text: g.id === '' ? t('market.all_6_games') : g.label })
+      )
     );
     const quickResults = el('div');
 
@@ -4508,14 +4737,14 @@ async function renderMarketView(root) {
         quickResults.replaceChildren();
         return;
       }
-      quickResults.replaceChildren(el('p', { className: 'card-subtitle', text: 'Searching…' }));
+      quickResults.replaceChildren(el('p', { className: 'card-subtitle', text: t('market.searching') }));
       try {
         const params = new URLSearchParams({ q, limit: '12' });
         if (quickGame.value) params.set('category_id', quickGame.value);
         const items = await apiFetch(`/api/market/search?${params.toString()}`);
         if (items.length === 0) {
           quickResults.replaceChildren(
-            el('p', { className: 'card-subtitle', text: 'No matching cards or sealed items found.' })
+            el('p', { className: 'card-subtitle', text: t('market.no_matches') })
           );
           return;
         }
@@ -4555,7 +4784,7 @@ async function renderMarketView(root) {
                         className: 'price-eur price-hover',
                         tabindex: '0',
                         title: p.tcgcsv_price_eur_formatted
-                          ? `TCGCSV price: ${p.tcgcsv_price_eur_formatted}`
+                          ? `TCGCSV: ${p.tcgcsv_price_eur_formatted}`
                           : undefined,
                         dataset: {
                           tooltip: p.tcgcsv_price_eur_formatted
@@ -4565,7 +4794,7 @@ async function renderMarketView(root) {
                         text: p.market_price_eur_formatted,
                       })
                     : el('div', { className: 'price-eur', text: 'N/A' }),
-                  el('div', { className: 'price-usd', text: 'Est. EU (-20%)' })
+                  el('div', { className: 'price-usd', text: t('market.est_eu') })
                 )
               )
             )
@@ -4593,10 +4822,10 @@ async function renderMarketView(root) {
           el(
             'div',
             {},
-            el('h2', { className: 'card-title', text: 'Quick Price Lookup' }),
+            el('h2', { className: 'card-title', text: t('market.quick_title') }),
             el('p', {
               className: 'card-subtitle',
-              text: 'Check live EUR market prices for singles & sealed products across One Piece, Lorcana, DBZ Fusion World & Riftbound.',
+              text: t('market.quick_sub'),
             })
           )
         ),
@@ -4608,7 +4837,7 @@ async function renderMarketView(root) {
           el('button', {
             type: 'button',
             className: 'btn btn-secondary',
-            text: 'Check Price',
+            text: t('market.check_price'),
             onClick: doQuickSearch,
           })
         ),
@@ -4616,10 +4845,11 @@ async function renderMarketView(root) {
       )
     );
 
-    // 3. Historique 2026 Stock Valuation
+    // 3. Stock Valuation
     if (state.status?.authenticated && state.status?.spreadsheet_configured) {
       try {
         const val = await apiFetch('/api/market/valuation');
+        const sheetDisplay = translateSheetTitle(val.source_sheet);
 
         const pnlTone =
           val.unrealized_pnl_eur > 0
@@ -4635,26 +4865,29 @@ async function renderMarketView(root) {
             el(
               'div',
               { className: 'kpi-card tone-accent' },
-              el('span', { className: 'kpi-label', text: 'Est. In-Stock Market Value' }),
+              el('span', { className: 'kpi-label', text: t('market.kpi_val') }),
               el('span', { className: 'kpi-value', text: val.total_market_value_formatted }),
               el('span', {
                 className: 'kpi-source',
-                text: `${val.matched_in_stock_rows} / ${val.in_stock_rows} in-stock items matched`,
+                text: t('market.kpi_matched', {
+                  matched: val.matched_in_stock_rows,
+                  total: val.in_stock_rows,
+                }),
               })
             ),
             el(
               'div',
               { className: 'kpi-card tone-neutral' },
-              el('span', { className: 'kpi-label', text: 'Matched Stock Cost Basis' }),
+              el('span', { className: 'kpi-label', text: t('market.kpi_cost') }),
               el('span', { className: 'kpi-value', text: val.matched_cost_basis_formatted }),
-              el('span', { className: 'kpi-source', text: `From ${val.source_sheet} (Prix Réel)` })
+              el('span', { className: 'kpi-source', text: t('market.kpi_cost_src', { sheet: sheetDisplay }) })
             ),
             el(
               'div',
               { className: `kpi-card tone-${pnlTone}` },
-              el('span', { className: 'kpi-label', text: 'Est. Unrealized P&L' }),
+              el('span', { className: 'kpi-label', text: t('market.kpi_pnl') }),
               el('span', { className: 'kpi-value', text: val.unrealized_pnl_formatted }),
-              el('span', { className: 'kpi-source', text: 'Market Value − Cost Basis' })
+              el('span', { className: 'kpi-source', text: t('market.kpi_pnl_src') })
             )
           )
         );
@@ -4663,7 +4896,7 @@ async function renderMarketView(root) {
         const filterInput = el('input', {
           type: 'search',
           className: 'input search-input',
-          placeholder: 'Filter Historique 2026 items…',
+          placeholder: t('market.filter_ph'),
         });
         const countSpan = el('span', { className: 'row-count' });
         const tbody = el('tbody');
@@ -4690,12 +4923,12 @@ async function renderMarketView(root) {
                     style: 'align-self:flex-start; margin-top:2px;',
                     text:
                       row.match_type === 'linked'
-                        ? 'Linked'
-                        : `Auto (${row.match_confidence}%)`,
+                        ? t('market.linked')
+                        : t('market.auto_pct', { pct: row.match_confidence }),
                   })
                 )
               )
-            : el('span', { className: 'pill pill-missing', text: 'Unmatched' });
+            : el('span', { className: 'pill pill-missing', text: t('market.unmatched') });
 
           const trendClass =
             row.price_trend === 'higher'
@@ -4709,7 +4942,7 @@ async function renderMarketView(root) {
               ? el('span', {
                   className: 'price-hover',
                   tabindex: '0',
-                  title: `TCGCSV price: ${row.unit_tcgcsv_formatted}`,
+                  title: `TCGCSV: ${row.unit_tcgcsv_formatted}`,
                   dataset: { tooltip: `TCGCSV: ${row.unit_tcgcsv_formatted}` },
                   text: row.unit_market_formatted,
                 })
@@ -4720,7 +4953,7 @@ async function renderMarketView(root) {
               ? el('span', {
                   className: 'price-hover',
                   tabindex: '0',
-                  title: `TCGCSV total: ${row.total_tcgcsv_formatted}`,
+                  title: `TCGCSV: ${row.total_tcgcsv_formatted}`,
                   dataset: { tooltip: `TCGCSV: ${row.total_tcgcsv_formatted}` },
                   text: row.total_market_formatted,
                 })
@@ -4731,23 +4964,23 @@ async function renderMarketView(root) {
             {},
             el(
               'td',
-              { dataset: { label: 'Item' } },
+              { dataset: { label: t('market.col_item') } },
               el('strong', { text: row.item_name }),
               row.is_sold
                 ? el('div', {
                     className: 'product-sub',
-                    text: row.status_note ? `Sold · ${row.status_note}` : 'Sold',
+                    text: row.status_note ? `${t('market.sold')} · ${row.status_note}` : t('market.sold'),
                   })
                 : null
             ),
-            el('td', { className: 'num-cell', dataset: { label: 'Qty' }, text: String(row.quantity) }),
-            el('td', { className: 'num-cell', dataset: { label: 'Cost' }, text: row.cost_formatted }),
-            el('td', { dataset: { label: 'Matched Product' } }, matchCell),
+            el('td', { className: 'num-cell', dataset: { label: t('common.qty') }, text: String(row.quantity) }),
+            el('td', { className: 'num-cell', dataset: { label: t('common.cost') }, text: row.cost_formatted }),
+            el('td', { dataset: { label: t('market.col_match') } }, matchCell),
             el(
               'td',
               {
                 className: trendClass,
-                dataset: { label: 'Unit Market (-20%)' },
+                dataset: { label: t('market.col_unit_mkt') },
               },
               unitPriceNode
             ),
@@ -4755,22 +4988,22 @@ async function renderMarketView(root) {
               'td',
               {
                 className: trendClass,
-                dataset: { label: 'Total Market (-20%)' },
+                dataset: { label: t('market.col_total_mkt') },
               },
               totalPriceNode
             ),
             el('td', {
               className: trendClass,
-              dataset: { label: 'Est. P&L (€)' },
+              dataset: { label: t('market.col_pnl') },
               text: row.unrealized_pnl_formatted,
             }),
             el(
               'td',
-              { dataset: { label: 'Action' } },
+              { dataset: { label: t('market.col_action') } },
               el('button', {
                 type: 'button',
                 className: 'btn btn-secondary',
-                text: mp ? 'Change' : 'Match',
+                text: mp ? t('common.change') : t('common.match'),
                 onClick: () =>
                   openProductMatcherModal(row, () => {
                     renderMarketView(root);
@@ -4796,7 +5029,7 @@ async function renderMarketView(root) {
             tr.hidden = !show;
             if (show) visible++;
           }
-          countSpan.textContent = `Showing ${visible} of ${val.rows.length} rows`;
+          countSpan.textContent = t('common.rows_showing', { visible, total: val.rows.length });
         }
 
         inStockCheckbox.addEventListener('change', applyValuationFilter);
@@ -4813,10 +5046,10 @@ async function renderMarketView(root) {
               el(
                 'div',
                 {},
-                el('h2', { className: 'card-title', text: `${val.source_sheet} — Live Stock Valuation` }),
+                el('h2', { className: 'card-title', text: t('market.val_title', { sheet: sheetDisplay }) }),
                 el('p', {
                   className: 'card-subtitle',
-                  text: 'Click "Match" on any item to link it to its exact card or sealed product (saved locally; Google Sheets is never modified).',
+                  text: t('market.val_sub'),
                 })
               )
             ),
@@ -4827,13 +5060,13 @@ async function renderMarketView(root) {
                 'div',
                 { className: 'toolbar-controls' },
                 filterInput,
-                el('label', { className: 'checkbox-label' }, inStockCheckbox, 'In Stock Only')
+                el('label', { className: 'checkbox-label' }, inStockCheckbox, t('market.in_stock_only'))
               ),
               countSpan
             ),
             el(
               'div',
-              { className: 'table-wrapper', tabindex: '0', role: 'region', 'aria-label': 'Stock valuation' },
+              { className: 'table-wrapper', tabindex: '0', role: 'region', 'aria-label': t('market.val_error_title') },
               el(
                 'table',
                 { className: 'data-table' },
@@ -4843,14 +5076,14 @@ async function renderMarketView(root) {
                   el(
                     'tr',
                     {},
-                    el('th', { scope: 'col', text: 'Item (Inventaire)' }),
-                    el('th', { scope: 'col', text: 'Qty' }),
-                    el('th', { scope: 'col', text: 'Cost' }),
-                    el('th', { scope: 'col', text: 'Online Match' }),
-                    el('th', { scope: 'col', text: 'Unit Market (-20%)' }),
-                    el('th', { scope: 'col', text: 'Total Market (-20%)' }),
-                    el('th', { scope: 'col', text: 'Est. P&L (€)' }),
-                    el('th', { scope: 'col', text: 'Match' })
+                    el('th', { scope: 'col', text: t('market.col_item') }),
+                    el('th', { scope: 'col', text: t('common.qty') }),
+                    el('th', { scope: 'col', text: t('common.cost') }),
+                    el('th', { scope: 'col', text: t('market.col_match') }),
+                    el('th', { scope: 'col', text: t('market.col_unit_mkt') }),
+                    el('th', { scope: 'col', text: t('market.col_total_mkt') }),
+                    el('th', { scope: 'col', text: t('market.col_pnl') }),
+                    el('th', { scope: 'col', text: t('common.match') })
                   )
                 ),
                 tbody
@@ -4863,7 +5096,7 @@ async function renderMarketView(root) {
           el(
             'div',
             { className: 'card' },
-            el('h2', { className: 'card-title', text: 'Historique 2026 Valuation' }),
+            el('h2', { className: 'card-title', text: t('market.val_error_title') }),
             el('p', { className: 'card-subtitle', text: err.message })
           )
         );
@@ -4872,7 +5105,7 @@ async function renderMarketView(root) {
 
     root.replaceChildren(stack);
   } catch (err) {
-    root.replaceChildren(renderSetupRequired('Market Prices Unavailable', err.message));
+    root.replaceChildren(renderSetupRequired(t('setup.market_error'), err.message));
   }
 }
 
@@ -4990,24 +5223,20 @@ function showUpdateAvailableBanner(info) {
   const installBtn = el('button', {
     type: 'button',
     className: 'btn btn-primary btn-xs',
-    text: `Update to v${info.version} & Restart`,
+    text: t('updater.btn', { version: info.version }),
     onClick: async () => {
       installBtn.disabled = true;
-      installBtn.textContent = 'Downloading & Installing…';
+      installBtn.textContent = t('updater.downloading');
       try {
         await window.__TAURI__.core.invoke('install_update');
       } catch (err) {
-        setBanner('error', `Update failed: ${err}`);
+        setBanner('error', t('updater.failed', { error: err }));
         installBtn.disabled = false;
-        installBtn.textContent = `Update to v${info.version} & Restart`;
+        installBtn.textContent = t('updater.btn', { version: info.version });
       }
     },
   });
-  setBanner(
-    'info',
-    `A new version of Archon (v${info.version}) is available!`,
-    installBtn
-  );
+  setBanner('info', t('updater.banner', { version: info.version }), installBtn);
 }
 
 async function checkForDesktopUpdateSilently() {
@@ -5023,6 +5252,7 @@ async function checkForDesktopUpdateSilently() {
 }
 
 async function init() {
+  applyStaticTranslations();
   initBrandLogoFallback();
   initCardImageZoom();
   initTheme();

@@ -28,7 +28,7 @@
 
 ## Key Features
 
-- **4-Mode Interactive Portfolio Dashboard:** Switch seamlessly between **Donut**, **Graph**, **Cards**, and **Treemap** views, inspect **Current Money in the bank**, interactive **À verser** (with red/green participant payment dots & `+ Add Versement`), **À venir**, **What's next**, editable **Next Target** chase list, and searchable **Stock** with hoverable card visuals and editable market prices.
+- **5-Mode Interactive Portfolio Dashboard:** Switch seamlessly between **Donut**, **Graph**, **Curve** (stock value evolution over time), **Cards**, and **Treemap** views, inspect **Current Money in the bank**, interactive **À verser** (with red/green participant payment dots & `+ Add Versement`), **À venir**, **What's next**, editable **Next Target** chase list, and searchable **Stock** with hoverable card visuals and editable market prices.
 - **Portfolio & Market Analytics (`Analyse`):** Capital exposure by game, Sealed vs. Singles split, sourcing channels, top gainers/underperformers, and concentration risk.
 - **Interactive Cost Word Map (`Frais`):** Radial mind-map breakdown of expenses organized by category (Grading, Shipping, Advances, Supplies, Platform Fees).
 - **Live Online TCG Prices in EUR (-20% Cardmarket Adj.):** Free daily catalog from **TCGCSV** + live ECB USD→EUR exchange rate covering **One Piece**, **Lorcana**, **DBZ Fusion World**, **Riftbound**, **Pokémon**, and **Star Wars Unlimited** (singles & sealed). Hover any adjusted EUR price to inspect the raw converted TCGCSV EUR price; hover any card thumbnail to zoom.
@@ -40,8 +40,14 @@
 ## Installation (End Users — No Coding Required)
 
 1. Download the installer for your OS from **[kjam268.github.io/Archon](https://kjam268.github.io/Archon/)** or **[GitHub Releases](https://github.com/kjam268/Archon/releases/latest)**:
-   - **macOS:** Open `Archon_X.Y.Z_aarch64.dmg` → drag **Archon** to **Applications**. First launch only: **Right-click Archon in Applications → Open → Open**.
-   - **Windows:** Double-click `Archon_X.Y.Z_x64-setup.exe`. First launch only: click **More info → Run anyway** on Windows SmartScreen.
+   - **macOS (Apple Silicon):**
+     1. Open `Archon_X.Y.Z_aarch64.dmg` and drag **Archon** into **Applications**.
+     2. **First launch only:** Because Archon is not notarized with a paid Apple Developer certificate, macOS Gatekeeper may show *"“archon-desktop” is damaged and can’t be opened"*. The app is **not** damaged — click **Cancel**, open **Terminal**, and run once:
+        ```bash
+        xattr -cr /Applications/Archon.app
+        ```
+     3. Double-click **Archon** in **Applications** — it will now open normally.
+   - **Windows (64-bit):** Double-click `Archon_X.Y.Z_x64-setup.exe`. First launch only: click **More info → Run anyway** on Windows SmartScreen.
 2. Open **Archon → Settings**:
    - Expand **Step 1: Enter Google OAuth Client ID & Secret** and save them to your OS Keychain (no `.env` file needed).
    - Click **Connect Google Account**, sign in with your Gmail, and **tick the Google Sheets permission checkbox**.

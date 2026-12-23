@@ -1,6 +1,7 @@
 use crate::dashboard::{
-    build_analysis, build_dashboard, build_worksheet_response, build_worksheets_overview,
-    enrich_dashboard_stock_with_market, is_worksheet_editable, resolve_worksheet,
+    build_analysis, build_dashboard, build_portfolio_curve, build_worksheet_response,
+    build_worksheets_overview, enrich_dashboard_stock_with_market, is_worksheet_editable,
+    resolve_worksheet,
 };
 use crate::error::AppError;
 use crate::google_auth::GoogleAuthService;
@@ -29,6 +30,7 @@ use tower_http::trace::TraceLayer;
 
 const EMBEDDED_INDEX_HTML: &[u8] = include_bytes!("../static/index.html");
 const EMBEDDED_STYLES_CSS: &[u8] = include_bytes!("../static/styles.css");
+const EMBEDDED_I18N_JS: &[u8] = include_bytes!("../static/i18n.js");
 const EMBEDDED_APP_JS: &[u8] = include_bytes!("../static/app.js");
 const EMBEDDED_LOGO_PNG: &[u8] = include_bytes!("../static/logo.png");
 
@@ -142,6 +144,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/", get(serve_index))
         .route("/index.html", get(serve_index))
         .route("/styles.css", get(serve_styles))
+        .route("/i18n.js", get(serve_i18n_js))
         .route("/app.js", get(serve_app_js))
         .route("/logo.png", get(serve_logo))
         .fallback(get(serve_index))
@@ -287,6 +290,14 @@ async fn serve_styles() -> Response {
         "static/styles.css",
         EMBEDDED_STYLES_CSS,
         "text/css; charset=utf-8",
+    )
+}
+
+async fn serve_i18n_js() -> Response {
+    serve_asset(
+        "static/i18n.js",
+        EMBEDDED_I18N_JS,
+        "application/javascript; charset=utf-8",
     )
 }
 
@@ -454,6 +465,31 @@ async fn get_dashboard(State(state): State<AppState>) -> Result<Json<DashboardRe
         .await
         .unwrap_or_default();
     enrich_dashboard_stock_with_market(&mut dash, valuation.as_ref(), &manual_overrides);
+
+    // Record today's daily snapshot & build chronological stock evolution curve
+    let current_cost_eur: f64 = dash.portfolio_by_game.iter().map(|s| s.value_eur).sum();
+    let current_market_sum: f64 = dash
+        .stock_items
+        .iter()
+        .filter_map(|i| i.total_market_eur)
+        .sum();
+    let current_market_opt = (current_market_sum > 0.01).then_some(current_market_sum);
+    let _ = state
+        .sync
+        .record_daily_portfolio_snapshot(current_cost_eur, current_market_opt)
+        .await;
+    let db_history = state
+        .sync
+        .load_portfolio_history()
+        .await
+        .unwrap_or_default();
+    dash.portfolio_curve = build_portfolio_curve(
+        &snapshot,
+        &cfg.worksheet_mapping,
+        &db_history,
+        current_cost_eur,
+        current_market_opt,
+    );
 
     Ok(Json(dash))
 }
